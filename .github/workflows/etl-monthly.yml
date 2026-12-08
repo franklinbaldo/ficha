@@ -573,6 +573,10 @@ jobs:
           # a branch de automacao e recriada a cada execucao, entao ele sai.
           git fetch origin main
           git rebase origin/main
+          if [[ $(git show HEAD:web/public/manifest.json | sha256sum | cut -d ' ' -f1) != "$CANDIDATE_DIGEST" ]]; then
+            echo 'Manifest changed during rebase; refusing to promote unverified bytes' >&2
+            exit 1
+          fi
           BRANCH=automation/etl-manifest
           git checkout -B "$BRANCH"
           git push -f origin "$BRANCH"
