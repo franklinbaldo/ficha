@@ -34,6 +34,7 @@ export async function checkCepPositive(browser, base, timeout) {
     assert.equal(bytes.subarray(0,4).toString(),'PAR1');
     assert.equal(bytes.subarray(-4).toString(),'PAR1');
     const traffic = [];
+    let hold;
     server = createServer((req,res) => {
       const range = req.headers.range;
       traffic.push({method:req.method,range:range ?? null,path:req.url});
@@ -41,6 +42,7 @@ export async function checkCepPositive(browser, base, timeout) {
       res.setHeader('Access-Control-Allow-Methods','GET, HEAD, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers','Range, Content-Type');
       res.setHeader('Access-Control-Expose-Headers','Content-Range, Content-Length, Accept-Ranges');
+      res.setHeader('Cache-Control','no-store');
       res.setHeader('Accept-Ranges','bytes');
       res.setHeader('Content-Type','application/octet-stream');
       if (req.url !== '/addresses.parquet') {res.writeHead(404).end();return;}
@@ -63,7 +65,12 @@ export async function checkCepPositive(browser, base, timeout) {
       }
       const body=bytes.subarray(start,end+1);
       res.setHeader('Content-Length',body.length);
-      res.writeHead(status).end(req.method==='HEAD'?undefined:body);
+      const send=()=>res.writeHead(status).end(req.method==='HEAD'?undefined:body);
+      // Delay a real WASM data GET, never the one-byte admission probe.
+      if (hold && req.method==='GET' && range!=='bytes=0-0') {
+        hold.started();
+        hold.release.then(send);
+      } else send();
     });
     server.listen(0,'127.0.0.1');
     await once(server,'listening');
@@ -134,6 +141,50 @@ export async function checkCepPositive(browser, base, timeout) {
     await submitStreet({term:'Av. São João',uf:'RO',expected:['AVENIDA SAO JOAO · 50'],warning:typed});
     await submitStreet({term:'RUA INEXISTENTE',expected:[],warning:typed});
     assert.match(await streetStatus.textContent(),/nenhum resultado encontrado/);
+    // Exercise real browser input while a real worker waits for Parquet bytes.
+    // Only the HTTP fixture is delayed; the production loader/query is unchanged.
+    const requeue=async ({prefix,first,second,expected,prepare})=>{
+      if (prepare) await prepare();
+      const field=page.locator('#'+prefix+'-termo');
+      const button=page.locator('#'+prefix+'-enviar');
+      const state=page.locator('#'+prefix+'-estado');
+      const results=page.locator('#'+prefix+'-lista li');
+      await field.fill(first);
+      let started,release,timer;
+      const seen=new Promise(resolve=>{started=resolve;});
+      hold={started,release:new Promise(resolve=>{release=resolve;})};
+      try {
+        await button.click();
+        await Promise.race([seen,new Promise((_,reject)=>{
+          timer=setTimeout(()=>reject(new Error(prefix+': no WASM data GET')),timeout);
+        })]);
+        await field.fill(second);
+        await field.press('Enter');
+        assert.match(await state.textContent(),/Nova consulta solicitada/);
+        assert.equal(await results.count(),0,'stale results while queued');
+      } finally {
+        clearTimeout(timer);
+        hold=null;
+        release();
+      }
+      await state.filter({hasText:/Competência 2026-07:|indisponível/}).waitFor({timeout});
+      assert.match(await state.textContent(),/Competência 2026-07:/);
+      await page.waitForFunction(id=>!document.querySelector(id).hasAttribute('aria-disabled'),
+        '#'+prefix+'-enviar',{timeout});
+      assert.equal(await results.count(),expected.length);
+      for(let i=0;i<expected.length;i++) {
+        assert.ok((await results.nth(i).textContent()).includes(expected[i]),expected[i]);
+      }
+    };
+    await requeue({prefix:'cep',first:'01234567',second:'99999999',
+      expected:['RUA EXCLUIDA','AVENIDA SAO JOAO · 50','AVENIDA SAO JOAO · 10',
+        'RUA SAO JOAO · 20','SAO JOAO · 30','AVENIDA SAO JOAO · 40']});
+    await requeue({prefix:'logradouro',first:'RUA SAO JOAO',second:'Av. São João',
+      prepare:async()=>{
+        await page.locator('#logradouro-uf').fill('SP');
+        await page.locator('#logradouro-municipio').fill('0012');
+        await page.locator('#logradouro-modo').selectOption('typed');
+      },expected:['AVENIDA SAO JOAO · 10']});
     const beforeInvalid=traffic.length;
     await page.locator('#logradouro-uf').fill('XX');
     await page.locator('#logradouro-enviar').click();
@@ -142,7 +193,7 @@ export async function checkCepPositive(browser, base, timeout) {
     assert.equal(await streetRows.count(),0);
     assert.ok(!requests.some(u=>u.includes('unused-fixture/')||u.includes('archive.org/download/')));
     return {name:'CEP e logradouro: Parquet sintético HTTP Range + DuckDB-WASM real',
-      status:'PASS',fixtureBytes:bytes.length,matchingRows:2,absentRows:0,streetCases:6,requests:traffic};
+      status:'PASS',fixtureBytes:bytes.length,matchingRows:2,absentRows:0,streetCases:6,resubmitCases:2,requests:traffic};
   } finally {
     await page.close();
     if (server) {
