@@ -236,6 +236,7 @@ export async function mountArchive(doc,{loadManifest=fetchManifest}={}) {
     }else{
       // Do not silently substitute a different month or rewrite a shared URL.
       option(doc,select,'','Selecione uma competência');
+      select.options[select.options.length-1].disabled=true;
       select.value='';
       output.replaceChildren();
       if(count) status(count,'Selecione uma competência para listar os arquivos.');
