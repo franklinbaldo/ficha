@@ -359,8 +359,10 @@ def _load_receipt(path: Path, month: str, prefix: str) -> dict:
     return payload
 
 
-def command_produce(args: argparse.Namespace, *, cohort: RawCohort | None = None) -> None:
-    """Produce locally from a prepared cohort, without reopening the raw upload path."""
+def command_produce(
+    args: argparse.Namespace, *, cohort: RawCohort | None = None
+) -> RawCohort | None:
+    """Produce locally and return the same pins for a subsequent in-process consumer."""
     month = _require_month(args.month)
     # Reject an incompatible wire contract before the first remote write.
     # The strict local transform must also finish before any raw ZIP PUT.
@@ -369,6 +371,17 @@ def command_produce(args: argparse.Namespace, *, cohort: RawCohort | None = None
     output_dir = Path(args.output_dir)
     cache_dir = Path(args.cache_dir)
     descriptor_path = Path(args.descriptor)
+    cohort_dir = getattr(args, "raw_cohort_dir", None)
+    root = Path(cohort_dir).resolve() if cohort_dir is not None else None
+    if root is not None:
+        out = output_dir.resolve()
+        if (
+            out.is_relative_to(root)
+            or root.is_relative_to(out)
+            or descriptor_path.resolve().is_relative_to(root)
+            or _source_receipt_path(output_dir).resolve().is_relative_to(root)
+        ):
+            raise ValueError("raw cohort directory must be separate from outputs and evidence")
 
     # Even fetch/extract errors must invalidate a previous successful receipt.
     _write_receipt(
@@ -383,8 +396,7 @@ def command_produce(args: argparse.Namespace, *, cohort: RawCohort | None = None
         },
     )
 
-    cohort_dir = getattr(args, "raw_cohort_dir", None)
-    if cohort_dir is not None:
+    if root is not None:
         if cohort is not None or not args.skip_raw_upload:
             raise ValueError("raw cohort directory requires skip_raw_upload and no prepared cohort")
         run_id = _expected_source_run_id()
@@ -392,7 +404,6 @@ def command_produce(args: argparse.Namespace, *, cohort: RawCohort | None = None
             raise ValueError("raw cohort directory requires explicit execution identity")
         # The failed receipt above must precede token discovery and all staging.
         # A new directory isolates both the ZIPs and the transform scratch.
-        root = Path(cohort_dir).resolve()
         root.mkdir(mode=0o700)
         cache_dir = root / "scratch"
         cache_dir.mkdir()
@@ -458,6 +469,7 @@ def command_produce(args: argparse.Namespace, *, cohort: RawCohort | None = None
     # --skip-raw-upload deliberately leaves the descriptor pending. A future
     # publication requires a separately verified raw completion contract.
     print(f"production descriptor written before output upload: {descriptor_path}")
+    return cohort
 
 
 def command_upload_outputs(args: argparse.Namespace) -> None:
@@ -790,7 +802,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--skip-raw-upload", action="store_true")
     p.add_argument(
         "--raw-cohort-dir",
-        help="new attempt directory for pinned RFB ZIPs and transform scratch (local only)",
+        help="new attempt directory, separate from outputs and evidence (local only)",
     )
     p.set_defaults(func=command_produce)
 
