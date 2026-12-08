@@ -33,7 +33,7 @@ async function withUrl(query,fn){
 function setup(){
   const {nodes,doc}=fixture(),calls=[];
   const mount=()=>mountCompany(doc,{loadManifest:async()=>manifest,lookup:async(_m,date,id)=>{
-    calls.push([date,id]);return {date,cnpj:id,state:'found',data:{cnpj:id,razao_social:'Empresa teste'}};
+    calls.push([date,id]);return {date,cnpj:id,state:'found',decoderProfile:'1.0.0',declaredWire:null,wireProvenance:'legacy-assumed',data:{cnpj:id,razao_social:'Empresa teste'}};
   }});
   const submit=()=>nodes['empresa-form'].listeners.get('submit')({preventDefault(){}});
   return {nodes,calls,mount,submit};
