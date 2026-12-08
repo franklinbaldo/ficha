@@ -31,6 +31,7 @@ from .monthly_source_bag_gate import _write_receipt
 from .monthly_source_authorization import (
     _SOURCE_SCHEMA,
     _bind_source_receipt,
+    _expected_source_run_id,
     _require_source_attestation,
     _source_receipt_path,
 )
@@ -45,6 +46,7 @@ from .manifest import (
 )
 from .monthly_estabelecimento_gate import run_monthly_gate
 from .publication_upload import submit_outputs_fail_closed
+from .raw_cohort import RawCohort
 from .remote_reuse import fetch_item_metadata
 from .shard_publish import ShardPublishError
 from .shard_remote import (
@@ -357,7 +359,8 @@ def _load_receipt(path: Path, month: str, prefix: str) -> dict:
     return payload
 
 
-def command_produce(args: argparse.Namespace) -> None:
+def command_produce(args: argparse.Namespace, *, cohort: RawCohort | None = None) -> None:
+    """Produce locally from a prepared cohort, without reopening the raw upload path."""
     month = _require_month(args.month)
     # Reject an incompatible wire contract before the first remote write.
     # The strict local transform must also finish before any raw ZIP PUT.
@@ -380,6 +383,12 @@ def command_produce(args: argparse.Namespace) -> None:
         },
     )
 
+    if cohort is not None:
+        if not args.skip_raw_upload:
+            raise ValueError("prepared cohort requires skip_raw_upload until transport is wired")
+        if cohort.month != month or cohort.run_id != _expected_source_run_id():
+            raise ValueError("prepared cohort requires matching month and execution attempt")
+
     transform.transform_snapshot(
         month,
         cache_dir=cache_dir,
@@ -388,6 +397,7 @@ def command_produce(args: argparse.Namespace) -> None:
         verify=not args.no_verify,
         verify_sample_size=args.verify_sample_size,
         reject_empty_estabelecimentos=True,
+        **({"cohort": cohort} if cohort is not None else {}),
     )
 
     # Fail closed on duplicate keys and invalid CNPJ check digits before

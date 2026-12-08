@@ -9,12 +9,15 @@ import argparse
 import copy
 import hashlib
 import json
+import zipfile
 from pathlib import Path
 
 import pytest
 
 from ficha_etl import monthly_sharded as cli
 from ficha_etl.monthly_source_bag_gate import EXPECTED_PARTS, _write_receipt
+from ficha_etl.raw_cohort import RawCohort
+from ficha_etl.sources import canonical_inventory
 
 
 def _receipt(month: str = "2026-07") -> dict:
@@ -271,3 +274,68 @@ def test_produce_invalidates_stale_success_before_extract_failure(
         cli.command_produce(args)
     assert json.loads(path.read_text())["status"] == "failed"
     assert not args.descriptor.exists()
+
+
+@pytest.mark.parametrize("scenario", ["local", "upload", "wrong_month", "wrong_run"])
+def test_produce_prepared_cohort_is_local_and_attempt_bound(tmp_path, monkeypatch, scenario):
+    monkeypatch.setenv("FICHA_SOURCE_RUN_ID", "test:run:7")
+    root = tmp_path / "staged"
+    root.mkdir()
+    staged = {}
+    for spec in canonical_inventory():
+        path = root / spec.name
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("data.csv", spec.name)
+        body = path.read_bytes()
+        staged[spec.name] = (path, len(body), hashlib.sha256(body).hexdigest())
+    cohort = RawCohort.from_staged(
+        "2026-08" if scenario == "wrong_month" else "2026-07",
+        "other-run" if scenario == "wrong_run" else "test:run:7",
+        root,
+        staged,
+    )
+    args = argparse.Namespace(
+        month="2026-07",
+        cache_dir=tmp_path / "cache",
+        output_dir=tmp_path / "output",
+        descriptor=tmp_path / "descriptor.json",
+        skip_raw_upload=scenario != "upload",
+        no_verify=True,
+        verify_sample_size=10,
+    )
+    calls = []
+
+    def forbid(*args, **kwargs):
+        pytest.fail("prepared cohort must not reach raw upload or credentials")
+
+    def transform(month, **kwargs):
+        calls.append("transform")
+        assert month == cohort.month
+        assert kwargs["cohort"] is cohort
+        for pin in cohort.pins:
+            with cohort.open_verified(pin.name) as handle:
+                assert hashlib.sha256(handle.read()).hexdigest() == pin.sha256
+        _write_receipt(cli._source_receipt_path(args.output_dir), _receipt())
+
+    monkeypatch.setattr(cli, "_require_safe_legacy_shard_upload", lambda: None)
+    monkeypatch.setattr(cli, "_require_secret", forbid)
+    monkeypatch.setattr(cli.upload, "stream_raw_zips_to_ia", forbid)
+    monkeypatch.setattr(cli.transform, "transform_snapshot", transform)
+    monkeypatch.setattr(cli, "run_monthly_gate", lambda *args: calls.append("key-gate"))
+    monkeypatch.setattr(cli, "build_production_descriptor", lambda *args: _descriptor())
+    monkeypatch.setattr(
+        cli, "write_production_descriptor", lambda path, data: path.write_text(json.dumps(data))
+    )
+    if scenario == "local":
+        cli.command_produce(args, cohort=cohort)
+        assert calls == ["transform", "key-gate"]
+        descriptor = json.loads(args.descriptor.read_text())
+        assert descriptor["source_attestation"]["raw_upload_status"] == "pending"
+        assert descriptor["source_attestation"]["run_id"] == cohort.run_id
+    else:
+        with pytest.raises(ValueError, match="prepared cohort requires"):
+            cli.command_produce(args, cohort=cohort)
+        assert calls == []
+        assert not args.descriptor.exists()
+        receipt = json.loads(cli._source_receipt_path(args.output_dir).read_text())
+        assert receipt["status"] == "failed"
