@@ -6,6 +6,7 @@ on:
     paths:
       - 'site/**'
       - 'web/public/manifest.json'
+      - 'web/public/manifest-atomic-v1.1.json'
       - 'web/src/generated/company.pb.js'
       - 'web/package.json'
       - 'web/bun.lock'
@@ -14,6 +15,7 @@ on:
     paths:
       - 'site/**'
       - 'web/public/manifest.json'
+      - 'web/public/manifest-atomic-v1.1.json'
       - 'web/src/generated/company.pb.js'
       - 'web/package.json'
       - 'web/bun.lock'
@@ -73,9 +75,14 @@ jobs:
           node scripts/bundle-protobuf.mjs
           node scripts/check-protobuf-bundle.mjs
           # Published unbundled JavaScript modules must survive SSG byte-for-byte.
-          for module in boot search-app duckdb-runtime query-core dataset catalog record pages history page-helpers atomic-record atomic-browser; do
+          for module in boot search-app duckdb-runtime query-core dataset catalog record pages history page-helpers atomic-record atomic-browser atomic-v11-index company-index-selection; do
             cmp "static/js/$module.mjs" "dist/ficha/js/$module.mjs"
           done
+          if test -f ../web/public/manifest-atomic-v1.1.json; then
+            cmp ../web/public/manifest-atomic-v1.1.json dist/ficha/manifest-atomic-v1.1.json
+          else
+            test ! -e dist/ficha/manifest-atomic-v1.1.json
+          fi
           cmp static/css/site.css dist/ficha/css/site.css
           # A newly declared page must also load its ES module in the built output.
           for page in empresa historia explorar acervo; do
@@ -168,4 +175,12 @@ jobs:
           test "$(wc -c < company-decoder.mjs)" -gt 1000
           cmp site/static/css/site.css site.css
           cmp web/public/manifest.json manifest-live.json
+          for module in atomic-v11-index company-index-selection; do
+            curl -fsSL --retry 3 "$BASE/js/$module.mjs" -o "$module.mjs"
+            cmp "site/static/js/$module.mjs" "$module.mjs"
+          done
+          if test -f web/public/manifest-atomic-v1.1.json; then
+            curl -fsSL --retry 3 "$BASE/manifest-atomic-v1.1.json" -o manifest-v11-live.json
+            cmp web/public/manifest-atomic-v1.1.json manifest-v11-live.json
+          fi
           node -e "const d=require('./manifest-live.json');if(!d.current||!d.snapshots?.some(s=>s.date===d.current))process.exit(1); console.log('Pages MVP + manifest OK: '+d.current)"

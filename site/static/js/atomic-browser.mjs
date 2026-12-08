@@ -2,7 +2,7 @@
  * after a valid CNPJ and an explicitly declared archive shard are selected.
  * No Parquet engine or monolithic ZIP is used for this route.
  */
-import {fetchAtomicRecord, planAtomicRecord, readBoundedMember} from './atomic-record.mjs';
+import {fetchAtomicRecord, planAtomicRecord, fetchAtomicV11Record, planAtomicV11Record, readBoundedMember} from './atomic-record.mjs';
 
 const LOOKUP_LIMIT = 1024 * 1024;
 const cache = new Map();
@@ -64,17 +64,23 @@ export async function fetchSnapshotLookups(manifest, date, {
 /** The decoder must originate from the generated web/src/generated/company.pb.js
  * bundle, never from an independent hand-coded Protobuf parser.
  */
-export async function fetchCompanyByCnpj(manifest, date, cnpj, {
+export function fetchCompanyByCnpj(manifest, date, cnpj, options={}) {
+  return fetchCompanyWithProfile(manifest,date,cnpj,options,planAtomicRecord,fetchAtomicRecord);
+}
+export function fetchCompanyV11ByCnpj(manifest, date, cnpj, options={}) {
+  return fetchCompanyWithProfile(manifest,date,cnpj,options,planAtomicV11Record,fetchAtomicV11Record);
+}
+async function fetchCompanyWithProfile(manifest, date, cnpj, {
   fetchImpl = fetch,
   loadDecoder = () => import('./company-decoder.mjs'),
   loadLookups = fetchSnapshotLookups,
   signal,
-} = {}) {
+} = {}, plan, read) {
   // Fail before fetching decoder or data on malformed CNPJ, absent month or bad URL.
-  planAtomicRecord(manifest, date, cnpj);
+  plan(manifest, date, cnpj);
   const {decodeCompany} = await loadDecoder();
   if (typeof decodeCompany !== 'function') throw new Error('Decoder canônico indisponível');
-  const result = await fetchAtomicRecord(manifest, date, cnpj,
+  const result = await read(manifest, date, cnpj,
     {fetchImpl, decodeCompany, signal});
   // HTTP 404 is inconclusive, not a company absence; skip secondary GETs.
   if (result.state !== 'found') return result;
