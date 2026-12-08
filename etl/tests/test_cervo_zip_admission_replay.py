@@ -17,8 +17,8 @@ from itertools import product
 import pytest
 
 from ficha_etl import raw_preflight, transform
-
-from .test_castor_zip_admission_pilot import _PilotBudget, _extract_b
+from ficha_etl.zip_admission import AdmissionBudget as _PilotBudget
+from ficha_etl.zip_admission import extract_admitted_zip as _extract_b
 
 _NAME = "K3241.K03200Y2.D60808.EMPRECSV"
 _PAYLOAD = b"1;2\n"
