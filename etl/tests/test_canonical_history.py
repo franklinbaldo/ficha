@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from ficha_etl import canonical_history, canonical_shadow, registry
+from ficha_etl.sources import RemoteFile
 
 
 def _row(**overrides: str) -> dict[str, str]:
@@ -320,13 +321,18 @@ def test_same_root_different_months_use_distinct_raw_cache(tmp_path, force):
         assert source["csv"]["sha256"] == hashlib.sha256(csv_bytes).hexdigest()
 
 
-@pytest.mark.parametrize("name", ["Estabelecimentos0.zip", "Empresas0.zip", "Simples.zip"])
-def test_shared_raw_cache_does_not_resume_partial_from_another_url(tmp_path, name):
-    from ficha_etl.sources import RemoteFile
-
+@pytest.mark.parametrize(
+    ("name", "kind"),
+    [
+        ("Estabelecimentos0.zip", "estabelecimentos"),
+        ("Empresas0.zip", "empresas"),
+        ("Simples.zip", "simples"),
+    ],
+)
+def test_shared_raw_cache_does_not_resume_partial_from_another_url(tmp_path, name, kind):
     raw = tmp_path / "raw"
-    a = RemoteFile(name=name, url=f"https://example.test/2026-04/{name}", kind="test")
-    b = RemoteFile(name=name, url=f"https://example.test/2026-05/{name}", kind="test")
+    a = RemoteFile(name=name, url=f"https://example.test/2026-04/{name}", kind=kind)
+    b = RemoteFile(name=name, url=f"https://example.test/2026-05/{name}", kind=kind)
     a_dir = canonical_history._raw_cache_dir(raw, a)  # noqa: SLF001
     a_dir.mkdir(parents=True)
     (a_dir / name).write_bytes(b"partial from April")
