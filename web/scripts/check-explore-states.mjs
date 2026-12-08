@@ -8,7 +8,7 @@ const fixture=()=>({current:'2026-06',snapshots:[
 
 export async function checkExploreStates(browser,base,viewport) {
   const origin=new URL(base).origin;
-  const requested=new URL('explorar/?competencia=2026-13&keep=1',base).href;
+  const requested=new URL('explorar/?competencia=2026-13&keep=1#secao',base).href;
   const manifestUrl=new URL('manifest.json',base).href;
   const valid=fixture(), invalid=fixture(), noCounts=fixture();
   invalid.snapshots[1].files.cnpjs=null;
@@ -51,7 +51,7 @@ export async function checkExploreStates(browser,base,viewport) {
       assert.deepEqual(await disabled(),[true,true,true],name+' loading');
       await empty();
       release();
-      await page.waitForFunction(expected=>document.querySelector('#explorar-estado')?.dataset.kind===expected,positive?'info':'error');
+      await page.waitForFunction(()=>document.querySelector('#explorar-estado')?.dataset.kind==='error');
       if(!positive) {
         assert.match(await state.textContent(),/Exploração indisponível/);
         assert.deepEqual(await disabled(),[true,true,true],name);
@@ -62,27 +62,41 @@ export async function checkExploreStates(browser,base,viewport) {
         await kind.dispatchEvent('change');
         await empty();
       } else {
-        assert.deepEqual(await disabled(),[false,false,name==='no-series'],name);
-        assert.equal(await date.inputValue(),'2026-06');
-        assert.match(await state.textContent(),/Competência solicitada indisponível/);
+        // A usable manifest does not authorize substituting an explicitly invalid month.
+        assert.deepEqual(await disabled(),[false,true,name==='no-series'],name);
+        assert.equal(await date.inputValue(),'');
+        assert.match(await state.textContent(),/Competência solicitada inválida ou ambígua/);
+        assert.equal(page.url(),requested,name);
+        assert.equal(await page.locator('.asset-row').count(),0);
+        assert.equal(await outputs[1].textContent(),'');
+        await filter.dispatchEvent('input');
+        assert.equal(await outputs[1].textContent(),'');
+        assert.equal(page.url(),requested,name);
         const query=()=>new URL(page.url()).searchParams;
-        assert.equal(query().get('competencia'),'2026-06');
-        assert.equal(query().get('keep'),'1');
         if(name==='no-series') assert.match(await outputs[2].textContent(),/Nenhuma série de linhas declarada/);
         else {
           assert.match(await outputs[2].textContent(),/0 linhas/);
           assert.match(await outputs[2].textContent(),/Não declarado/);
         }
+        await date.selectOption('2026-06');
+        assert.deepEqual(await disabled(),[false,false,name==='no-series'],name);
+        assert.equal(await state.getAttribute('data-kind'),'info');
+        assert.deepEqual(query().getAll('competencia'),['2026-06']);
+        assert.equal(query().get('keep'),'1');
+        assert.equal(new URL(page.url()).hash,'#secao');
+        const recoveredUrl=page.url();
         const bar=page.locator('.asset-row').filter({hasText:'socios'}).locator('.asset-bar');
         const before=await bar.evaluate(el=>el.style.width);
         await filter.fill('socios');
         assert.doesNotMatch(await outputs[1].textContent(),/cnpjs/);
         assert.equal(await bar.evaluate(el=>el.style.width),before);
-        assert.match(await state.textContent(),/Competência solicitada indisponível/);
+        assert.equal(page.url(),recoveredUrl,'filter must not rewrite the link');
+        assert.equal(await state.getAttribute('data-kind'),'info');
         await date.selectOption('2026-07');
-        assert.doesNotMatch(await state.textContent(),/Competência solicitada indisponível/);
-        assert.equal(query().get('competencia'),'2026-07');
+        assert.equal(await state.getAttribute('data-kind'),'info');
+        assert.deepEqual(query().getAll('competencia'),['2026-07']);
         assert.equal(query().get('keep'),'1');
+        assert.equal(new URL(page.url()).hash,'#secao');
       }
       assert.deepEqual(hits,['GET'],name);
       assert.deepEqual(errors,[],name);
