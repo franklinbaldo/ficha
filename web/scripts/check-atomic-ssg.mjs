@@ -1,8 +1,9 @@
 // Exercise the *built* FICHA SSG route with actual public Protobuf and
-// snapshot lookups. No Parquet, writes, credentials or remote side effects.
+// snapshot lookups; CEP uses synthetic Parquet only. No remote writes or credentials.
 import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {chromium} from 'playwright';
+import {checkCepPositive} from './check-cep-positive.mjs';
 
 const base = process.argv[2] || 'http://127.0.0.1:4321/ficha/';
 const out = process.argv[3] || '../accessibility-evidence';
@@ -80,6 +81,7 @@ try {
       'recusa Range não pode iniciar DuckDB ou acessar o acervo real');
     results.push({name:'CEP: entrada inválida e recusa Range antes do WASM',rangeRequests:rangeRequests.length,status:'PASS'});
   } finally {await cepPage.close();}
+  results.push(await checkCepPositive(browser, base, MAX_MS));
   for (const {cnpj,name,city} of cases) {
     const page = await browser.newPage({serviceWorkers:'block'});
     try {
