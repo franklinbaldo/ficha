@@ -555,7 +555,9 @@ jobs:
 
       - name: Publish verified manifest
         id: publish
+        shell: bash
         run: |
+          set -euo pipefail
           cd ..
           git add web/public/manifest.json
           if git diff --cached --quiet -- web/public/manifest.json; then
@@ -593,6 +595,7 @@ jobs:
         if: steps.publish.outputs.receipt == 'true'
         uses: actions/upload-artifact@v4
         with:
+          include-hidden-files: true
           name: manifest-promotion-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/manifest-promotion-receipt.json
           if-no-files-found: error
