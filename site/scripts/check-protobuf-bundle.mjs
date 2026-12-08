@@ -35,4 +35,43 @@ delete missingCount.qtd_estabelecimentos;
 const uncounted=decodeCompany(ficha.v1.Company.encode(missingCount).finish());
 assert.equal(Object.hasOwn(uncounted,'qtd_estabelecimentos'),false,
   'não fabricar completude do agregado ausente');
+
+// Wire-to-record regression using the built decoder and the same atomic reader
+// used by the site. A valid protobuf record is not proof that all fields render.
+const {fetchAtomicRecord}=await import('../dist/ficha/js/atomic-record.mjs');
+const {compareRecords}=await import('../dist/ficha/js/record.mjs');
+const manifest={snapshots:[202606,202607].map(month=>{
+  const date=String(month).replace(/^(....)(..)$/, '$1-$2');
+  return {date,files:{companies:{shard_by:'cnpj_base_prefix_2',schema_version:'1.0.0',
+    shards:[{shard:'33',url:'https://archive.org/download/ficha-'+date+'/companies-33.zip'}]}}};
+})};
+const wireRecord=async(month,fields)=>{
+  const date=String(month).replace(/^(....)(..)$/, '$1-$2');
+  const wire=ficha.v1.Company.encode({...original,snapshot_yyyymm:month,
+    estabelecimentos:[{cnpj_ordem:1,cnpj_dv:1,...fields}]}).finish();
+  const result=await fetchAtomicRecord(manifest,date,'33000167000101',{
+    fetchImpl:async()=>new Response(wire),decodeCompany,
+  });
+  return result.data;
+};
+const cadastralBefore=await wireRecord(202606,{situacao_cadastral:2,data_inicio_atividade:20000229});
+const cadastralAfter=await wireRecord(202607,{situacao_cadastral:8,
+  data_situacao_cadastral:20260711,data_inicio_atividade:20000229});
+const cadastralRows=compareRecords(cadastralBefore,cadastralAfter);
+for(const [field,before,after,changed] of [
+  ['situacao_cadastral_descricao','Ativa','Baixada',true],
+  ['data_situacao_cadastral',null,'2026-07-11',true],
+  ['data_inicio_atividade','2000-02-29','2000-02-29',false],
+]){
+  assert.equal(cadastralBefore[field],before);
+  assert.equal(cadastralAfter[field],after);
+  assert.equal(cadastralRows.find(row=>row.field===field)?.changed,changed);
+}
+const unknownCadastral=await wireRecord(202607,{situacao_cadastral:0,data_situacao_cadastral:0});
+assert.equal(unknownCadastral.situacao_cadastral_descricao,null);
+assert.equal(unknownCadastral.data_situacao_cadastral,null);
+assert.equal(unknownCadastral.data_inicio_atividade,null);
+await assert.rejects(wireRecord(202607,{data_situacao_cadastral:20260230}),/Data impossível/);
+console.log('Bundle cadastral PB: wire → registro → História PASS');
+
 console.log('Bundle canônico PB: roundtrip sintético PASS');
