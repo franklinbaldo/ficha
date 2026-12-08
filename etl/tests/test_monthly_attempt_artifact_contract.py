@@ -73,7 +73,7 @@ def _check_contract(source: str) -> None:
         assert job.index(GUARD) < job.index("actions/checkout@v4")
 
     steps = _artifact_steps(source)
-    assert len([kind for kind, _ in steps if kind == "upload"]) == 7
+    assert len([kind for kind, _ in steps if kind == "upload"]) == 8
     assert len([kind for kind, _ in steps if kind == "download"]) == 5
     patterns = 0
     for _, block in steps:

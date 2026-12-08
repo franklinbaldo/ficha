@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 WORKFLOW = Path(__file__).parents[2] / ".github/workflows/release-monthly-data.yml"
-FAKE_GH = r'''#!/usr/bin/env python3
+FAKE_GH = r"""#!/usr/bin/env python3
 import hashlib
 import json
 import os
@@ -60,7 +60,7 @@ elif args[0] == "api":
         raise AssertionError(args)
 else:
     raise AssertionError(args)
-'''
+"""
 
 
 @pytest.mark.skipif(
