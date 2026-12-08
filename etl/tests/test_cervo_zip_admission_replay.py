@@ -18,7 +18,7 @@ import pytest
 
 from ficha_etl import raw_preflight, transform
 
-from .test_castor_zip_admission_pilot import _extract_b, _PilotBudget
+from .test_castor_zip_admission_pilot import _PilotBudget, _extract_b
 
 _NAME = "K3241.K03200Y2.D60808.EMPRECSV"
 _PAYLOAD = b"1;2\n"
@@ -134,12 +134,14 @@ def _alias_selected():
 _ALIAS_SELECTED = _alias_selected()
 
 
+class _KnownRawSplitAcceptance(Exception):
+    """Only the exact known raw-route defect may be classified XFAIL."""
+
+
 def _cases():
     for (method, method_id), bit3 in product(_METHODS, (False, True)):
         framing = f"{method_id}-{'descriptor' if bit3 else 'no-descriptor'}"
-        yield pytest.param(
-            "matching", method, bit3, False, None, id=f"matching-{framing}"
-        )
+        yield pytest.param("matching", method, bit3, False, None, id=f"matching-{framing}")
         for kind in ("benign", "traversal"):
             yield pytest.param(
                 "split",
@@ -151,7 +153,7 @@ def _cases():
                 marks=pytest.mark.xfail(
                     _ALIAS_SELECTED,
                     strict=True,
-                    raises=pytest.fail.Exception,
+                    raises=_KnownRawSplitAcceptance,
                     reason="#477: raw accepts physically split name on alias-aware runtime",
                 ),
             )
@@ -178,11 +180,7 @@ def test_frozen_unicode_corpus_routes(tmp_path, kind, method, bit3, central_zip6
         raw = _make_zip(method, bit3, _NAME, change_local=False)
         effective = _NAME
     elif kind == "split":
-        alias = (
-            "Z" * len(_NAME)
-            if detail == "benign"
-            else "../" + "X" * (len(_NAME) - 3)
-        )
+        alias = "Z" * len(_NAME) if detail == "benign" else "../" + "X" * (len(_NAME) - 3)
         raw = _make_zip(method, bit3, alias, change_local=True)
         effective = alias if _ALIAS_SELECTED else _NAME
     else:
@@ -254,7 +252,8 @@ def test_frozen_unicode_corpus_routes(tmp_path, kind, method, bit3, central_zip6
         except RuntimeError as exc:
             assert "name mismatch" in str(exc) or "name disagreement" in str(exc)
         else:
-            pytest.fail("raw accepted physically split central/local names")
+            assert source.read_bytes() == raw
+            raise _KnownRawSplitAcceptance("raw accepted physically split central/local names")
     elif effective != _NAME:
         with pytest.raises(RuntimeError, match="name mismatch|name disagreement"):
             raw_preflight._raw_zip_crc_and_budget(source, expanded=11, members=2)
