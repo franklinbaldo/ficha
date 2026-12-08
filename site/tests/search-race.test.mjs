@@ -153,12 +153,24 @@ test('erro de validação e manifesto ausente são feedbacks obsoletos após edi
 });
 
 test('links analíticos preservam competência da sessão, não a do catálogo futuro', async () => {
-  for (const date of ['2026-04','2026-06','2026-07']) {
+  for (const [date,variant] of [
+    ['2026-04','absent'],['2026-06','full'],['2026-07','full'],
+    ['2026-07','missing'],['2026-07','duplicate'],['2026-07','wrong-url'],
+    ['2026-07','wrong-wire'],
+  ]) {
+    const shards=['33','11'].map(shard=>({shard,
+      url:'https://archive.org/download/ficha-'+date+'/companies-'+shard+'.zip'}));
+    if(variant==='missing') shards.shift();
+    if(variant==='duplicate') shards.push({...shards[0]});
+    if(variant==='wrong-url') shards[0].url=shards[1].url;
+    const files={...dataset.files};
+    if(variant!=='absent') files.companies={shard_by:'cnpj_base_prefix_2',
+      schema_version:variant==='wrong-wire'?'1.1.0':'1.0.0',shards};
     const {nodes,documentRef}=mockDOM();
     let fetches=0, queries=0;
     const routes=[];
     mountSearch({documentRef, openNumericFicha:url=>routes.push(url),
-      fetchDataset:async()=>({...dataset,date:++fetches===1?date:'2026-08'}),
+      fetchDataset:async()=>({...dataset,files,date:++fetches===1?date:'2026-08'}),
       probeRange:async()=>{},createEngine:async()=>({db:{},duckdb:{}}),
       attach:async()=>{},query:async()=>{queries++;return [
         {cnpj:'33.000.167/0001-01'},{cnpj:'11.222.333/0001-81'},{cnpj:'00000000E08G12'},
@@ -171,9 +183,13 @@ test('links analíticos preservam competência da sessão, não a do catálogo f
       assert.ok(nodes['consulta-estado'].textContent.startsWith('Competência '+date+':'));
       const rows=nodes['consulta-lista'].children;
       for(const [i,cnpj] of ['33000167000101','11222333000181'].entries()){
-        const url=new URL(rows[i].children[1].children[1].href,'https://example.org');
-        assert.equal(url.pathname,'/ficha/empresa/');
-        assert.equal(url.searchParams.get('cnpj'),cnpj);
+        const link=rows[i].children[1].children[1];
+        const url=new URL(link.href,'https://example.org');
+        const available=variant==='full' || (i===1 && ['missing','duplicate','wrong-url'].includes(variant));
+        assert.equal(url.pathname,available?'/ficha/empresa/':'/ficha/acervo/');
+        assert.equal(url.searchParams.get('cnpj'),available?cnpj:null);
+        assert.equal(link.textContent,available?'Abrir ficha':'Consultar acervo (ficha sem índice compatível)');
+        assert.ok(link.attributes['aria-label'].includes(cnpj));
         assert.deepEqual(url.searchParams.getAll('competencia'),[date]);
       }
       assert.equal(rows[2].children[1].children.length,0);

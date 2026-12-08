@@ -1,8 +1,8 @@
 import { attachAnalyticalFiles, planCompanyQuery, queryCompanies, stripCnpj } from './query-core.mjs';
-import { validNumericCnpj } from './atomic-record.mjs';
+import { validNumericCnpj, planAtomicRecord } from './atomic-record.mjs';
 
 /** Render only text nodes; public CNPJ/empresa data must never become HTML. */
-export function renderCompanies(documentRef, list, rows, date) {
+export function renderCompanies(documentRef, list, rows, date, files) {
   list.replaceChildren();
   for (const company of rows) {
     const item = documentRef.createElement('li');
@@ -15,12 +15,20 @@ export function renderCompanies(documentRef, list, rows, date) {
     // The published Protobuf-first ficha accepts numeric v1 CNPJs only.
     // Do not offer an action that rejects an alphanumeric search result.
     if (validNumericCnpj(canonical)) {
+      let available = true;
+      if (date !== undefined) {
+        try { planAtomicRecord({snapshots: [{date, files}]}, date, canonical); }
+        catch { available = false; }
+      }
       const link = documentRef.createElement('a');
-      link.href = '/ficha/empresa/?cnpj=' + encodeURIComponent(canonical) +
-        (date === undefined ? '' : '&competencia=' + encodeURIComponent(date));
-      link.textContent = 'Abrir ficha';
+      link.href = available
+        ? '/ficha/empresa/?cnpj=' + encodeURIComponent(canonical) +
+          (date === undefined ? '' : '&competencia=' + encodeURIComponent(date))
+        : '/ficha/acervo/?competencia=' + encodeURIComponent(date);
+      link.textContent = available ? 'Abrir ficha' : 'Consultar acervo (ficha sem índice compatível)';
       // Repeated result actions need an individual accessible name.
-      link.setAttribute('aria-label', 'Abrir ficha do CNPJ ' + canonical);
+      link.setAttribute('aria-label', available ? 'Abrir ficha do CNPJ ' + canonical :
+        'Consultar acervo da competência ' + date + ' (ficha sem índice compatível para o CNPJ ' + canonical + ')');
       // A text separator keeps the CNPJ/location from touching the link label.
       details.append(' · ', link);
     }
@@ -180,7 +188,7 @@ export function mountSearch({
         setStatus(discardedMessage);
         return;
       }
-      renderCompanies(documentRef, list, rows, session.dataset.date);
+      renderCompanies(documentRef, list, rows, session.dataset.date, session.dataset.files);
       terminalFeedback = true;
       setStatus('Competência ' + session.dataset.date + ': ' +
         (rows.length === 0 ? 'nenhum resultado encontrado.' :
