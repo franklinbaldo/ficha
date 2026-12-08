@@ -63,3 +63,16 @@ def test_persistent_mutation_during_consumption(tmp_path, staged):
     with pytest.raises(ValueError, match="size"), cohort.open_verified(name):
         with path.open("ab") as stream:
             stream.write(b"changed")
+
+
+def test_real_extract_all_uses_pins(tmp_path, staged):
+    from ficha_etl.transform import extract_all
+
+    cohort = RawCohort.from_staged("2026-08", "run-a", tmp_path, staged)
+    results = extract_all("2026-08", None, tmp_path / "extracted", cohort=cohort)
+    assert len(results) == 37
+    assert {item.zip_name: item.csv_path.read_text() for item in results} == {
+        pin.name: pin.name for pin in cohort.pins
+    }
+    with pytest.raises(ValueError, match="matching month"):
+        extract_all("2026-07", None, tmp_path / "other", cohort=cohort)
