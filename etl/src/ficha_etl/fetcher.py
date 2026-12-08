@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -72,7 +73,7 @@ class LocalCacheFetcher:
 
     def get(self, filename: str) -> Path | None:
         path = self.cache_dir / self.month / filename
-        if path.exists() and path.stat().st_size > 0:
+        if path.is_file() and zipfile.is_zipfile(path):
             log.info("[%s] hit: %s", self.name, path)
             return path
         return None
@@ -130,7 +131,9 @@ class IAMirrorFetcher:
             target_dir.mkdir(parents=True, exist_ok=True)
             rfile = RemoteFile(name=filename, url=url, kind=_kind_for_filename(filename))
             try:
-                result = download_mod.download_one(rfile, target_dir, client=client)
+                result = download_mod.download_one(
+                    rfile, target_dir, client=client, require_zip=True
+                )
             except RuntimeError as exc:
                 log.warning("[%s] download failed: %s", self.name, exc)
                 return None
@@ -157,7 +160,9 @@ class UpstreamFetcher:
             target_dir.mkdir(parents=True, exist_ok=True)
             rfile = RemoteFile(name=filename, url=url, kind=_kind_for_filename(filename))
             try:
-                result = download_mod.download_one(rfile, target_dir, client=client)
+                result = download_mod.download_one(
+                    rfile, target_dir, client=client, require_zip=True
+                )
             except RuntimeError as exc:
                 log.warning("[%s] download failed: %s", self.name, exc)
                 return None

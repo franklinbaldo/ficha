@@ -5,6 +5,9 @@ We mock the HTTP layer with httpx.MockTransport so tests never touch the network
 
 from __future__ import annotations
 
+import io
+import zipfile
+
 import httpx
 import pytest
 
@@ -43,8 +46,10 @@ def test_resumes_partial_download(tmp_path):
     returns 206 with the missing tail."""
     file = _file()
     target = tmp_path / file.name
+    partial = download._partial_path(file, target)
+    partial.parent.mkdir(parents=True)
     prefix = PAYLOAD[:2000]
-    target.write_bytes(prefix)
+    partial.write_bytes(prefix)
 
     captured: dict[str, str] = {}
 
@@ -65,6 +70,7 @@ def test_resumes_partial_download(tmp_path):
 
     assert captured["range"] == "bytes=2000-"
     assert result.resumed is True
+    assert not partial.exists()
     assert result.size_bytes == len(PAYLOAD)
     assert target.read_bytes() == PAYLOAD
 
@@ -82,8 +88,10 @@ def test_resumes_partial_download(tmp_path):
 def test_resume_rejects_incompatible_content_range(tmp_path, bad_range, suffix):
     file = _file()
     target = tmp_path / file.name
+    partial = download._partial_path(file, target)
+    partial.parent.mkdir(parents=True)
     original_prefix = PAYLOAD[:2000]
-    target.write_bytes(original_prefix)
+    partial.write_bytes(original_prefix)
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.headers["range"] == "bytes=2000-"
@@ -93,15 +101,18 @@ def test_resume_rejects_incompatible_content_range(tmp_path, bad_range, suffix):
     with pytest.raises(RuntimeError, match="Content-Range"):
         download.download_one(file, tmp_path, client=client, max_attempts=1)
     # A misleading 206 must not append a single byte to the prior file.
-    assert target.read_bytes() == original_prefix
+    assert partial.read_bytes() == original_prefix
+    assert not target.exists()
 
 
 @pytest.mark.parametrize("status", [201, 204])
 def test_resume_rejects_other_success_status_codes(tmp_path, status):
     file = _file()
     target = tmp_path / file.name
+    partial = download._partial_path(file, target)
+    partial.parent.mkdir(parents=True)
     prefix = PAYLOAD[:2000]
-    target.write_bytes(prefix)
+    partial.write_bytes(prefix)
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.headers["range"] == "bytes=2000-"
@@ -110,7 +121,8 @@ def test_resume_rejects_other_success_status_codes(tmp_path, status):
     client = httpx.Client(transport=httpx.MockTransport(handler))
     with pytest.raises(RuntimeError, match="unexpected HTTP"):
         download.download_one(file, tmp_path, client=client, max_attempts=1)
-    assert target.read_bytes() == prefix
+    assert partial.read_bytes() == prefix
+    assert not target.exists()
 
 
 @pytest.mark.parametrize("status", [201, 204])
@@ -146,7 +158,9 @@ def test_restarts_when_server_ignores_range(tmp_path):
     """Some servers reply 200 to a Range request — we must overwrite, not append."""
     file = _file()
     target = tmp_path / file.name
-    target.write_bytes(b"garbage" * 100)
+    partial = download._partial_path(file, target)
+    partial.parent.mkdir(parents=True)
+    partial.write_bytes(b"garbage" * 100)
 
     client = httpx.Client(transport=httpx.MockTransport(_serve_full))
     result = download.download_one(file, tmp_path, client=client)
@@ -191,6 +205,40 @@ def test_size_mismatch_is_an_error(tmp_path):
         download.download_one(_file(), tmp_path, client=client, max_attempts=1)
 
 
+def test_incomplete_transfer_does_not_publish_or_replace(tmp_path):
+    file = _file()
+    target = tmp_path / file.name
+    target.write_bytes(b"previous")
+
+    def short(_request):
+        return httpx.Response(200, content=PAYLOAD[:100], headers={"content-length": "5000"})
+
+    with httpx.Client(transport=httpx.MockTransport(short)) as client:
+        with pytest.raises(RuntimeError, match="downloaded"):
+            download.download_one(file, tmp_path, client=client, max_attempts=1)
+    assert target.read_bytes() == b"previous"
+    assert download._partial_path(file, target).read_bytes() == PAYLOAD[:100]
+
+
+def test_fallback_url_never_resumes_another_sources_prefix(tmp_path):
+    first = _file()
+    second = RemoteFile(name=first.name, url="https://mirror.example.test/a", kind=first.kind)
+    target = tmp_path / first.name
+    partial = download._partial_path(first, target)
+    partial.parent.mkdir(parents=True)
+    partial.write_bytes(b"old-prefix")
+
+    def handler(request):
+        assert "range" not in request.headers
+        return _serve_full(request)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = download.download_one(second, tmp_path, client=client)
+    assert not result.resumed
+    assert target.read_bytes() == PAYLOAD
+    assert partial.read_bytes() == b"old-prefix"
+
+
 def test_download_all_runs_sequentially(tmp_path):
     files = [RemoteFile(name=f"f{i}.zip", url=f"https://x/{i}", kind="cnaes") for i in range(3)]
     seen: list[str] = []
@@ -218,3 +266,97 @@ def test_download_all_runs_sequentially(tmp_path):
     assert len(results) == 3
     assert len(seen) == 3
     assert all(r.size_bytes == len(PAYLOAD) for r in results)
+
+
+@pytest.mark.parametrize("prefix", [b"", PAYLOAD[:2000]])
+@pytest.mark.parametrize("content_range", ["", "bytes 0-99/5000"])
+def test_200_with_content_range_preserves_final_and_prefix(tmp_path, prefix, content_range):
+    file = _file()
+    target = tmp_path / file.name
+    target.write_bytes(b"previous")
+    partial = download._partial_path(file, target)
+    partial.parent.mkdir(parents=True)
+    if prefix:
+        partial.write_bytes(prefix)
+
+    def handler(request):
+        return httpx.Response(200, content=PAYLOAD[:100], headers={"content-range": content_range})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(RuntimeError, match="Content-Range"):
+            download.download_one(file, tmp_path, client=client, max_attempts=1)
+    assert target.read_bytes() == b"previous"
+    if prefix:
+        assert partial.read_bytes() == prefix
+    else:
+        assert not partial.exists()
+
+
+def _zip_payload(value):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("data.csv", value)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_recover_416_after_failed_replace(tmp_path, monkeypatch, success):
+    file = _file()
+    target = tmp_path / file.name
+    old, new = _zip_payload("old"), _zip_payload("new")
+    target.write_bytes(old)
+    partial = download._partial_path(file, target)
+    ranges = []
+
+    def handler(request):
+        ranges.append(request.headers.get("range"))
+        if ranges[-1] is not None:
+            return httpx.Response(416, headers={"content-range": f"bytes */{len(new)}"})
+        if len(ranges) > 1 and not success:
+            return httpx.Response(503)
+        return httpx.Response(200, content=new)
+
+    def fail_replace(self, destination):
+        raise PermissionError("simulated replace failure")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with monkeypatch.context() as patch:
+            patch.setattr(type(partial), "replace", fail_replace)
+            with pytest.raises(PermissionError):
+                download.download_one(file, tmp_path, client=client, require_zip=True)
+        assert partial.read_bytes() == new
+        assert target.read_bytes() == old
+        if success:
+            result = download.download_one(
+                file, tmp_path, client=client, max_attempts=1, require_zip=True
+            )
+            assert not result.resumed
+        else:
+            with pytest.raises(RuntimeError, match="failed after 1 attempts"):
+                download.download_one(
+                    file, tmp_path, client=client, max_attempts=1, require_zip=True
+                )
+    assert ranges == [None, f"bytes={len(new)}-", None]
+    assert target.read_bytes() == (new if success else old)
+    assert not partial.exists()
+
+
+@pytest.mark.parametrize("previous", [False, True])
+def test_invalid_zip_body_is_not_published(tmp_path, previous):
+    file = _file()
+    target = tmp_path / file.name
+    old = _zip_payload("old")
+    if previous:
+        target.write_bytes(old)
+
+    def handler(request):
+        return httpx.Response(200, content=b"<html>error</html>")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(RuntimeError, match="not a ZIP"):
+            download.download_one(file, tmp_path, client=client, require_zip=True)
+    if previous:
+        assert target.read_bytes() == old
+    else:
+        assert not target.exists()
+    assert not download._partial_path(file, target).exists()

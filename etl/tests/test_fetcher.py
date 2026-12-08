@@ -1,10 +1,20 @@
+import io
+import zipfile
+
 import httpx
 import pytest
 
 from ficha_etl import fetcher, upstream
 
 
-PAYLOAD = b"x" * 1024
+def _zip_payload():
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("data.csv", "data")
+    return buf.getvalue()
+
+
+PAYLOAD = _zip_payload()
 
 
 def _patch_client(monkeypatch, handler):
@@ -27,7 +37,8 @@ def test_local_cache_hit(tmp_path):
     month_dir = tmp_path / "2026-04"
     month_dir.mkdir()
     f = month_dir / "Empresas0.zip"
-    f.write_bytes(b"data")
+    with zipfile.ZipFile(f, "w") as archive:
+        archive.writestr("data.csv", "data")
     fc = fetcher.LocalCacheFetcher(cache_dir=tmp_path, month="2026-04")
     assert fc.get("Empresas0.zip") == f
 
@@ -41,6 +52,17 @@ def test_local_cache_miss_when_zero_size(tmp_path):
     month_dir = tmp_path / "2026-04"
     month_dir.mkdir()
     (month_dir / "Empresas0.zip").touch()  # zero bytes
+    fc = fetcher.LocalCacheFetcher(cache_dir=tmp_path, month="2026-04")
+    assert fc.get("Empresas0.zip") is None
+
+
+def test_local_cache_miss_on_legacy_partial(tmp_path):
+    month_dir = tmp_path / "2026-04"
+    month_dir.mkdir()
+    target = month_dir / "Empresas0.zip"
+    with zipfile.ZipFile(target, "w") as archive:
+        archive.writestr("data.csv", "data")
+    target.write_bytes(target.read_bytes()[:20])
     fc = fetcher.LocalCacheFetcher(cache_dir=tmp_path, month="2026-04")
     assert fc.get("Empresas0.zip") is None
 
@@ -213,3 +235,27 @@ def test_default_chain_explicit_no_upstream(tmp_path):
 )
 def test_kind_for_filename(filename: str, expected_kind: str):
     assert fetcher._kind_for_filename(filename) == expected_kind
+
+
+def test_chain_falls_back_from_invalid_mirror_body(tmp_path, monkeypatch):
+    calls = []
+
+    def handler(request):
+        if request.method == "HEAD":
+            return httpx.Response(200)
+        calls.append(request.url.host)
+        if request.url.host == "archive.org":
+            return httpx.Response(200, content=b"<html>error</html>")
+        return httpx.Response(200, content=PAYLOAD)
+
+    _patch_client(monkeypatch, handler)
+    chain = fetcher.ChainedFetcher(
+        fetchers=[
+            fetcher.IAMirrorFetcher(month="2026-04", cache_dir=tmp_path),
+            fetcher.UpstreamFetcher(token="TOK", month="2026-04", cache_dir=tmp_path),
+        ]
+    )
+    path = chain.get("Empresas0.zip")
+    assert path.read_bytes() == PAYLOAD
+    assert len(calls) == 2
+    assert calls[0] == "archive.org"
