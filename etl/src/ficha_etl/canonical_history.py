@@ -160,9 +160,7 @@ def _copy_override(
         temporary.unlink(missing_ok=True)
 
 
-def _raw_cache_dir(
-    raw_dir: Path, remote: RemoteFile, *, explicit_override: bool = False
-) -> Path:
+def _raw_cache_dir(raw_dir: Path, remote: RemoteFile, *, explicit_override: bool = False) -> Path:
     """Bind complete and partial ZIPs to URL and acquisition origin.
 
     Legacy flat and URL-only caches may contain an explicit override.

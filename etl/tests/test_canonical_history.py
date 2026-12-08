@@ -427,9 +427,8 @@ def test_b_rejected_staged_override_preserves_prior_cache(tmp_path, monkeypatch,
     )
     assert not second.reused
     assert calls == 2
-    assert second.manifest["source"]["zip"]["sha256"] == hashlib.sha256(
-        other.read_bytes()
-    ).hexdigest()
+    expected_sha = hashlib.sha256(other.read_bytes()).hexdigest()
+    assert second.manifest["source"]["zip"]["sha256"] == expected_sha
 
 
 @pytest.mark.parametrize("cold", [False, True])
