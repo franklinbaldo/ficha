@@ -30,6 +30,19 @@ layout: index
         <h2 id="resultados-titulo">Resultados da consulta</h2>
         <ul class="companies" id="consulta-lista"></ul>
       </div>
+      <section aria-labelledby="cep-titulo">
+        <h2 id="cep-titulo">Buscar estabelecimentos por CEP</h2>
+        <form id="cep-form" role="search" aria-labelledby="cep-titulo">
+          <label for="cep-termo">CEP (oito dígitos)</label>
+          <div class="search-controls">
+            <input id="cep-termo" name="cep" type="search" inputmode="numeric" maxlength="9" required placeholder="00000-000" aria-describedby="cep-ajuda">
+            <button id="cep-enviar" type="submit">Buscar CEP</button>
+          </div>
+          <p id="cep-ajuda" class="search-help">Consulta experimental ao arquivo de endereços da competência publicada. Pode exigir leitura remota extensa e falhar por rede ou CORS.</p>
+        </form>
+        <p id="cep-estado" role="status" aria-live="polite" class="interface-status"></p>
+        <ul id="cep-lista" class="companies" aria-label="Resultados por CEP"></ul>
+      </section>
       <div class="example-suggestions" role="group" aria-labelledby="exemplos-titulo">
         <p class="example-caption" id="exemplos-titulo">Experimente um CNPJ</p>
         <div class="example-pills" id="example-pills">
