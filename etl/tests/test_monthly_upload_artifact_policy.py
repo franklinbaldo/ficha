@@ -17,6 +17,12 @@ MONTH = "2026-09"
 # (job, step) -> (artifact name, exact paths, missing-file policy, step condition)
 # Keep paths explicit; uploads of directories, traversal, and globs are not allowed.
 EXPECTED_UPLOADS = {
+    ("finalize", "Persist promotion receipt"): (
+        f"manifest-promotion{ATTEMPT_SUFFIX}",
+        ("${{ runner.temp }}/manifest-promotion-receipt.json",),
+        "error",
+        "steps.publish.outputs.receipt == 'true'",
+    ),
     ("produce", "Preserve estabelecimento key-gate evidence"): (
         f"estabelecimento-key-gate-{MONTH_EXPR}{ATTEMPT_SUFFIX}",
         (

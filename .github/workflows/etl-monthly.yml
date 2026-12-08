@@ -554,13 +554,17 @@ jobs:
           retention-days: 90
 
       - name: Publish verified manifest
+        id: publish
+        shell: bash
         run: |
+          set -euo pipefail
           cd ..
           git add web/public/manifest.json
           if git diff --cached --quiet -- web/public/manifest.json; then
             echo "Manifest unchanged — nothing to commit"
             exit 0
           fi
+          CANDIDATE_DIGEST=$(sha256sum web/public/manifest.json | cut -d ' ' -f1)
           git config user.name "ficha-etl-bot"
           git config user.email "ficha-etl-bot@users.noreply.github.com"
           git commit -m "chore(etl): publish verified snapshot $MONTH"
@@ -569,6 +573,10 @@ jobs:
           # a branch de automacao e recriada a cada execucao, entao ele sai.
           git fetch origin main
           git rebase origin/main
+          if [[ $(git show HEAD:web/public/manifest.json | sha256sum | cut -d ' ' -f1) != "$CANDIDATE_DIGEST" ]]; then
+            echo 'Manifest changed during rebase; refusing to promote unverified bytes' >&2
+            exit 1
+          fi
           BRANCH=automation/etl-manifest
           git checkout -B "$BRANCH"
           git push -f origin "$BRANCH"
@@ -579,5 +587,20 @@ jobs:
             NUM="${URL##*/}"
           fi
           gh pr merge "$NUM" --auto --squash
+          jq -n --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg run_head "$GITHUB_SHA" --arg month "$MONTH" --arg pr "$NUM" \
+            --arg candidate_head "$(git rev-parse HEAD)" --arg manifest_sha256 "$CANDIDATE_DIGEST" \
+            '$ARGS.named' > "$RUNNER_TEMP/manifest-promotion-receipt.json"
+          echo "receipt=true" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Persist promotion receipt
+        if: steps.publish.outputs.receipt == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          include-hidden-files: true
+          name: manifest-promotion-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/manifest-promotion-receipt.json
+          if-no-files-found: error
+          retention-days: 90

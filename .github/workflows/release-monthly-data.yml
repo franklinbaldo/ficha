@@ -13,6 +13,8 @@ on:
 
 permissions:
   contents: write
+  actions: read
+  pull-requests: read
 
 jobs:
   release:
@@ -26,20 +28,73 @@ jobs:
       }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 1
-      - name: Release current data month if absent
+      - name: Release exact proven promotion if absent
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN_HEAD: ${{ github.event.workflow_run.head_sha }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
         run: |
           set -euo pipefail
-          month=$(jq -r '.current // empty' web/public/manifest.json)
-          test -n "$month"
-          tag="data-$month"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Release $tag already exists — nothing to do"
+          # Only trust artifacts from an original run of the repository's main workflow.
+          if [[ "$RUN_ATTEMPT" != 1 || "$RUN_BRANCH" != main || "$RUN_REPOSITORY" != "$GITHUB_REPOSITORY" ]]; then
+            echo 'No trusted original monthly run — nothing to release'
             exit 0
           fi
-          gh release create "$tag" --target "$(git rev-parse HEAD)" --title "Dados $month" --notes "Snapshot mensal $month publicado e verificado automaticamente pelo pipeline ETL."
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$RUN_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          artifact="manifest-promotion-attempt-$RUN_ATTEMPT"
+          count=$(gh api "$repo/actions/runs/$RUN_ID/artifacts?name=$artifact" --jq '.artifacts | length')
+          if [[ "$count" == 0 ]]; then
+            echo 'No promotion receipt (dry-run, no-op or older workflow) — nothing to release'
+            exit 0
+          fi
+          [[ "$count" == 1 ]]
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$work/receipt"
+          receipt="$work/receipt/manifest-promotion-receipt.json"
+          jq -e --arg run "$RUN_ID" --arg attempt "$RUN_ATTEMPT" --arg head "$RUN_HEAD" \
+            '.run_id == $run and .run_attempt == $attempt and .run_head == $head' "$receipt" >/dev/null
+          month=$(jq -er '.month' "$receipt")
+          pr=$(jq -er '.pr' "$receipt")
+          candidate_head=$(jq -er '.candidate_head' "$receipt")
+          digest=$(jq -er '.manifest_sha256' "$receipt")
+          [[ "$month" =~ ^[0-9]{4}-(0[1-9]|1[0-2])$ && "$pr" =~ ^[1-9][0-9]*$ ]]
+          [[ "$candidate_head" =~ ^[0-9a-f]{40}$ && "$digest" =~ ^[0-9a-f]{64}$ ]]
+          gh api "$repo/pulls/$pr" > "$work/pr.json"
+          if [[ $(jq -r '.merged' "$work/pr.json") != true ]]; then
+            echo 'Promotion PR not merged — nothing to release'
+            exit 0
+          fi
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg head "$candidate_head" \
+            '.base.ref == "main" and .base.repo.full_name == $repo and
+             .head.repo.full_name == $repo and .head.ref == "automation/etl-manifest" and
+             .head.sha == $head' "$work/pr.json" >/dev/null
+          target=$(jq -er '.merge_commit_sha' "$work/pr.json")
+          [[ "$target" =~ ^[0-9a-f]{40}$ ]]
+          for pair in "$RUN_HEAD...$target" "$target...main"; do
+            status=$(gh api "$repo/compare/$pair" --jq '.status')
+            [[ "$status" == ahead || "$status" == identical ]]
+          done
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "manifest-candidate-$month-attempt-$RUN_ATTEMPT" --dir "$work/candidate"
+          candidate="$work/candidate/web/public/manifest.json"
+          [[ $(sha256sum "$candidate" | cut -d ' ' -f1) == "$digest" ]]
+          [[ $(jq -er '.current' "$candidate") == "$month" ]]
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "$repo/contents/web/public/manifest.json?ref=$target" > "$work/promoted.json"
+          cmp -s "$candidate" "$work/promoted.json"
+          tag="data-$month"
+          # Existing tags (even without a release) must never silently override --target.
+          count=$(gh api "$repo/git/matching-refs/tags/$tag" --jq \
+            "[.[] | select(.ref == \"refs/tags/$tag\")] | length")
+          if [[ "$count" != 0 ]]; then
+            echo "Tag $tag already exists — nothing to do"
+            exit 0
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$target" \
+            --title "Dados $month" --notes "Snapshot mensal $month promovido pelo pipeline ETL (run $RUN_ID, PR #$pr)."
