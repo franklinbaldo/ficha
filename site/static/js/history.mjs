@@ -3,7 +3,7 @@ import {fetchManifest,snapshotsDescending,competenceLabel} from './catalog.mjs';
 import {canonicalCnpj,compareRecords} from './record.mjs';
 import {fetchCompanyByCnpj} from './atomic-browser.mjs';
 import {CnpjInputError,supportsNumericCompanyLayer} from './atomic-record.mjs';
-import {BASE,byId,add,anchor,status,setParams,params,watchSelection,populateDateSelect,renderWireProvenance} from './page-helpers.mjs';
+import {BASE,byId,add,anchor,status,setParams,params,watchSelection,populateDateSelect,option,renderWireProvenance} from './page-helpers.mjs';
 
 export function renderHistoryComparison(doc, parent, older, newer) {
   parent.replaceChildren();
@@ -112,13 +112,28 @@ export async function mountHistory(doc,{loadManifest=fetchManifest,lookup=fetchH
   const comparableManifest={...manifest,snapshots:protobufMonths,
     current:protobufMonths.some(s=>s.date===manifest.current)
       ? manifest.current : protobufMonths[0].date};
-  populateDateSelect(doc,from,comparableManifest,params().get('de') ||
-    protobufMonths[1]?.date);
-  populateDateSelect(doc,to,comparableManifest,params().get('ate') ||
-    comparableManifest.current);
+  const requested = params();
+  const comparableDates = new Set(protobufMonths.map(s => s.date));
+  const selectRequested = (select, key, fallback) => {
+    const values = requested.getAll(key);
+    const valid = values.length === 0 ||
+      (values.length === 1 && comparableDates.has(values[0]));
+    populateDateSelect(doc,select,comparableManifest,valid ? values[0] ?? fallback : fallback);
+    if (!valid) {
+      option(doc,select,'','Selecione uma competência');
+      select.options[select.options.length-1].disabled = true;
+      select.value = '';
+    }
+    return valid;
+  };
+  const validFrom = selectRequested(from,'de',protobufMonths[1].date);
+  const validTo = selectRequested(to,'ate',comparableManifest.current);
   const initial=params().get('cnpj');
   if(initial) input.value=initial;
-  status(state,'Escolha duas competências com índice Protobuf numérico v1.');
+  const invalidDatesMessage = 'Competência solicitada inválida, ambígua ou sem índice Protobuf numérico v1. Selecione duas competências disponíveis.';
+  status(state,validFrom && validTo
+    ? 'Escolha duas competências com índice Protobuf numérico v1.'
+    : invalidDatesMessage, !(validFrom && validTo));
   let busy = false;
   const selection = watchSelection(
     [[input, 'input'], [from, 'change'], [to, 'change']], state, output,
@@ -127,8 +142,14 @@ export async function mountHistory(doc,{loadManifest=fetchManifest,lookup=fetchH
   form.addEventListener('submit',async event=>{
     event.preventDefault();
     if (busy) return;
-    const cnpj=canonicalCnpj(input.value);
     output.replaceChildren();
+    // An explicit unavailable month must never turn into a different lookup.
+    const start=from.value, end=to.value;
+    if (!comparableDates.has(start) || !comparableDates.has(end)) {
+      status(state,invalidDatesMessage,true);
+      return;
+    }
+    const cnpj=canonicalCnpj(input.value);
     if(!cnpj){
       setParams({cnpj:null,de:null,ate:null});
       status(state,'Informe um CNPJ completo.',true);
@@ -143,7 +164,6 @@ export async function mountHistory(doc,{loadManifest=fetchManifest,lookup=fetchH
       selection.markTerminal();
       return;
     }
-    const start=from.value, end=to.value;
     if (start === end || start > end) {
       // An invalid pair must not remain shareable from a preloaded deep link.
       if (['cnpj', 'de', 'ate'].some(key => params().has(key))) {
