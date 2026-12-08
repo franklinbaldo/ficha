@@ -151,3 +151,37 @@ test('erro de validação e manifesto ausente são feedbacks obsoletos após edi
   assert.match(nodes['consulta-estado'].textContent,/Termo alterado/);
   assert.equal(requests,1,'a edição não faz retry automático');
 });
+
+test('links analíticos preservam competência da sessão, não a do catálogo futuro', async () => {
+  for (const date of ['2026-04','2026-06','2026-07']) {
+    const {nodes,documentRef}=mockDOM();
+    let fetches=0, queries=0;
+    const routes=[];
+    mountSearch({documentRef, openNumericFicha:url=>routes.push(url),
+      fetchDataset:async()=>({...dataset,date:++fetches===1?date:'2026-08'}),
+      probeRange:async()=>{},createEngine:async()=>({db:{},duckdb:{}}),
+      attach:async()=>{},query:async()=>{queries++;return [
+        {cnpj:'33.000.167/0001-01'},{cnpj:'11.222.333/0001-81'},{cnpj:'00000000E08G12'},
+      ];},
+    });
+    for(const term of ['EMPRESA A','EMPRESA B']){
+      nodes['busca-termo'].value=term;
+      nodes['busca-termo'].dispatch('input');
+      await nodes['busca-form'].dispatch('submit');
+      assert.ok(nodes['consulta-estado'].textContent.startsWith('Competência '+date+':'));
+      const rows=nodes['consulta-lista'].children;
+      for(const [i,cnpj] of ['33000167000101','11222333000181'].entries()){
+        const url=new URL(rows[i].children[1].children[1].href,'https://example.org');
+        assert.equal(url.pathname,'/ficha/empresa/');
+        assert.equal(url.searchParams.get('cnpj'),cnpj);
+        assert.deepEqual(url.searchParams.getAll('competencia'),[date]);
+      }
+      assert.equal(rows[2].children[1].children.length,0);
+    }
+    assert.deepEqual([fetches,queries],[1,2]);
+    nodes['busca-termo'].value='33000167000101';
+    await nodes['busca-form'].dispatch('submit');
+    assert.deepEqual(routes,['/ficha/empresa/?cnpj=33000167000101']);
+    assert.deepEqual([fetches,queries],[1,2]);
+  }
+});
