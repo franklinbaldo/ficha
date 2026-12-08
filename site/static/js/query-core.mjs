@@ -3,6 +3,7 @@
 // A display field missing here would silently render as "Não informado".
 export const COMPANY_SELECT_FIELDS = Object.freeze([
   'cnpj', 'razao_social', 'nome_fantasia', 'uf',
+  'situacao_cadastral_descricao', 'data_situacao_cadastral', 'data_inicio_atividade',
   'cnae_principal_codigo', 'cnae_principal_descricao', 'municipio_nome',
   'capital_social', 'opcao_simples', 'data_opcao_simples', 'data_exclusao_simples',
   'opcao_mei', 'data_opcao_mei',

@@ -114,6 +114,19 @@ export async function readBoundedMember(response, limit = MAX_COMPANY_BYTES) {
   return bytes;
 }
 
+// Same five RFB codes as the ETL's situacao_cadastral_descricao.
+// Unknown or absent wire values do not certify a cadastral status.
+function cadastralStatus(value) {
+  switch (value) {
+    case 1: return 'Nula';
+    case 2: return 'Ativa';
+    case 3: return 'Suspensa';
+    case 4: return 'Inapta';
+    case 8: return 'Baixada';
+    default: return null;
+  }
+}
+
 function numericDate(value) {
   if (!Number.isSafeInteger(value) || value === 0) return null;
   const s = String(value);
@@ -205,6 +218,9 @@ export async function fetchAtomicRecord(manifest, date, input, {
     cnpj:target.cnpj,
     razao_social:company.razao_social || null,
     nome_fantasia:est.nome_fantasia || null,
+    situacao_cadastral_descricao:cadastralStatus(est.situacao_cadastral),
+    data_situacao_cadastral:numericDate(est.data_situacao_cadastral),
+    data_inicio_atividade:numericDate(est.data_inicio_atividade),
     uf:est.uf || null,
     municipio_codigo:est.municipio_codigo || null,
     cnae_principal_codigo:est.cnae_principal_codigo || null,
