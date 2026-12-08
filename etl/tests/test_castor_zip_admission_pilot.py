@@ -397,3 +397,72 @@ def test_physical_budget_accumulates_across_archives(tmp_path, monkeypatch, with
     monkeypatch.setattr(raw_preflight, "_MAX_RAW_MEMBERS", 1)
     with pytest.raises(RuntimeError, match="invalid ZIP member count"):
         check(second, *first_totals)
+
+
+@pytest.mark.parametrize("failure", ["crc", "close"])
+@pytest.mark.parametrize("keep_extracted", [False, True])
+def test_historical_failed_admission_never_reaches_writer(
+    tmp_path, monkeypatch, failure, keep_extracted
+):
+    """Exercise the real historical caller, not only the provisional sink."""
+    source = tmp_path / "fixture.zip"
+    _write_zip(source, [_row(nome_fantasia="admission witness")])
+    with zipfile.ZipFile(source) as archive:
+        entry = archive.infolist()[0]
+        name, payload = entry.filename, archive.read(entry)
+    with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr(zipfile.ZipInfo(name), payload)
+    if failure == "crc":
+        with zipfile.ZipFile(source) as archive:
+            entry = archive.infolist()[0]
+        data = bytearray(source.read_bytes())
+        data[entry.header_offset + 30 + len(name.encode("ascii")) + len(payload) - 1] ^= 1
+        source.write_bytes(data)
+    frozen = _sha(source)
+
+    class CloseFailure:
+        def __init__(self, path):
+            self.handle = path.open("xb")
+
+        def write(self, chunk):
+            return self.handle.write(chunk)
+
+        def close(self):
+            self.handle.close()
+            raise OSError("historical sink close failed")
+
+    budget = _PilotBudget(expanded=11, members=2)
+    calls = []
+
+    def extract(path, dest):
+        calls.append(path.name)
+        assert _sha(path) == frozen
+        kwargs = {"open_sink": CloseFailure} if failure == "close" else {}
+        return _extract_b(path, dest, budget=budget, **kwargs)
+
+    def forbidden_writer(*args, **kwargs):
+        pytest.fail("historical writer reached after rejected ZIP admission")
+
+    monkeypatch.setattr(transform, "extract_zip", extract)
+    monkeypatch.setattr(canonical_history.canonical_shadow, "run_shadow_part", forbidden_writer)
+    root = tmp_path / "attempt"
+    error = RuntimeError if failure == "crc" else OSError
+    message = "ZIP CRC failed" if failure == "crc" else "historical sink close failed"
+    with pytest.raises(error, match=message):
+        canonical_history.run_historical_shadow(
+            "2026-04", 0, root, zip_override=source, keep_extracted=keep_extracted
+        )
+
+    paths = canonical_history._paths(root, 0)
+    assert calls == ["Estabelecimentos0.zip"]
+    assert (budget.expanded, budget.members) == (11, 2)
+    assert not paths["extract_dir"].exists()
+    for key in ("output", "quality", "metrics", "manifest"):
+        assert not paths[key].exists()
+    receipt = json.loads(paths["failure"].read_text(encoding="utf-8"))
+    assert receipt["status"] == "failed"
+    assert message in receipt["error"]
+    assert receipt["source"]["zip"]["sha256"] == frozen
+    assert "csv" not in receipt["source"]
+    assert _sha(source) == frozen
+    assert _sha(paths["raw_dir"] / "Estabelecimentos0.zip") == frozen
