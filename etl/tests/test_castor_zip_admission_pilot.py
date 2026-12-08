@@ -1,4 +1,4 @@
-"""Offline A/B pilot only: do not select B from any production entrypoint."""
+"""Offline A/B pilot: exercise the real opt-in callers with frozen fixtures."""
 
 import hashlib
 import json
@@ -230,14 +230,40 @@ def test_historical_real_transform_fresh_roots(tmp_path, monkeypatch):
     members = [(name, len(payload), hashlib.sha256(payload).hexdigest())]
     expected = {"Estabelecimentos0.zip": (frozen, members)}
     extract_a = transform.extract_zip
-    for arm, extract in (("a", extract_a), ("b", _extract_b)):
-        calls = []
-        monkeypatch.setattr(transform, "extract_zip", _witness_extract(extract, expected, calls))
+    calls_a = []
+    calls_b = []
+
+    def traced_b(path, dest):
+        calls_b.append(path)
+        assert _sha(path) == frozen
+        paths = _extract_b(path, dest)
+        assert paths == [dest / name]
+        assert paths[0].read_bytes() == payload
+        return paths
+
+    monkeypatch.setattr(transform, "extract_zip", _witness_extract(extract_a, expected, calls_a))
+    monkeypatch.setattr(zip_admission, "extract_admitted_zip", traced_b)
+    for arm in ("a", "b"):
         result = canonical_history.run_historical_shadow(
-            "2026-04", 0, tmp_path / arm, zip_override=source, sample_size=10
+            "2026-04",
+            0,
+            tmp_path / arm,
+            zip_override=source,
+            sample_size=10,
+            admission_mode=arm,
         )
-        assert calls == ["Estabelecimentos0.zip"]
         assert result.reused is False
+        assert result.manifest["source"]["acquisition"] == "local-override"
+        assert result.manifest["source"]["name"] == "Estabelecimentos0.zip"
+        if arm == "a":
+            assert calls_b == []
+            assert "zip_admission_mode" not in result.manifest["code"]
+        else:
+            assert len(calls_b) == 1
+            assert calls_b[0].name.endswith(".tmp")
+            assert not calls_b[0].exists()
+            assert result.manifest["code"]["zip_admission_mode"] == "b"
+        assert calls_a == ["Estabelecimentos0.zip"]
         assert result.manifest["source"]["zip"]["sha256"] == frozen
         assert result.manifest["source"]["csv"]["sha256"] == hashlib.sha256(payload).hexdigest()
         assert result.manifest["source"]["csv"]["bytes"] == len(payload)
@@ -404,7 +430,7 @@ def test_historical_failed_admission_never_reaches_writer(
     calls = []
 
     def extract(path, dest):
-        calls.append(path.name)
+        calls.append(path)
         assert _sha(path) == frozen
         kwargs = {"open_sink": CloseFailure} if failure == "close" else {}
         return _extract_b(path, dest, budget=budget, **kwargs)
@@ -412,18 +438,25 @@ def test_historical_failed_admission_never_reaches_writer(
     def forbidden_writer(*args, **kwargs):
         pytest.fail("historical writer reached after rejected ZIP admission")
 
-    monkeypatch.setattr(transform, "extract_zip", extract)
+    monkeypatch.setattr(zip_admission, "extract_admitted_zip", extract)
     monkeypatch.setattr(canonical_history.canonical_shadow, "run_shadow_part", forbidden_writer)
     root = tmp_path / "attempt"
     error = RuntimeError if failure == "crc" else OSError
     message = "ZIP CRC failed" if failure == "crc" else "historical sink close failed"
     with pytest.raises(error, match=message):
         canonical_history.run_historical_shadow(
-            "2026-04", 0, root, zip_override=source, keep_extracted=keep_extracted
+            "2026-04",
+            0,
+            root,
+            zip_override=source,
+            keep_extracted=keep_extracted,
+            admission_mode="b",
         )
 
     paths = canonical_history._paths(root, 0)
-    assert calls == ["Estabelecimentos0.zip"]
+    assert len(calls) == 1
+    assert calls[0].name.endswith(".tmp")
+    assert not calls[0].exists()
     assert (budget.expanded, budget.members) == (11, 2)
     assert not paths["extract_dir"].exists()
     for key in ("output", "quality", "metrics", "manifest"):
@@ -431,7 +464,11 @@ def test_historical_failed_admission_never_reaches_writer(
     receipt = json.loads(paths["failure"].read_text(encoding="utf-8"))
     assert receipt["status"] == "failed"
     assert message in receipt["error"]
-    assert receipt["source"]["zip"]["sha256"] == frozen
+    assert receipt["source"]["attempted_override"] == {
+        "bytes": source.stat().st_size,
+        "sha256": frozen,
+    }
+    assert "zip" not in receipt["source"]
     assert "csv" not in receipt["source"]
     assert _sha(source) == frozen
     remote = canonical_history.estabelecimento_remote("2026-04", 0)
@@ -439,4 +476,4 @@ def test_historical_failed_admission_never_reaches_writer(
         canonical_history._raw_cache_dir(paths["raw_dir"], remote, explicit_override=True)
         / remote.name
     )
-    assert _sha(raw_zip) == frozen
+    assert not raw_zip.exists()
