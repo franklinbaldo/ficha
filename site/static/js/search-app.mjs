@@ -2,7 +2,7 @@ import { attachAnalyticalFiles, planCompanyQuery, queryCompanies, stripCnpj } fr
 import { validNumericCnpj } from './atomic-record.mjs';
 
 /** Render only text nodes; public CNPJ/empresa data must never become HTML. */
-export function renderCompanies(documentRef, list, rows) {
+export function renderCompanies(documentRef, list, rows, date) {
   list.replaceChildren();
   for (const company of rows) {
     const item = documentRef.createElement('li');
@@ -16,7 +16,8 @@ export function renderCompanies(documentRef, list, rows) {
     // Do not offer an action that rejects an alphanumeric search result.
     if (validNumericCnpj(canonical)) {
       const link = documentRef.createElement('a');
-      link.href = '/ficha/empresa/?cnpj=' + encodeURIComponent(canonical);
+      link.href = '/ficha/empresa/?cnpj=' + encodeURIComponent(canonical) +
+        (date === undefined ? '' : '&competencia=' + encodeURIComponent(date));
       link.textContent = 'Abrir ficha';
       // Repeated result actions need an individual accessible name.
       link.setAttribute('aria-label', 'Abrir ficha do CNPJ ' + canonical);
@@ -179,7 +180,7 @@ export function mountSearch({
         setStatus(discardedMessage);
         return;
       }
-      renderCompanies(documentRef, list, rows);
+      renderCompanies(documentRef, list, rows, session.dataset.date);
       terminalFeedback = true;
       setStatus('Competência ' + session.dataset.date + ': ' +
         (rows.length === 0 ? 'nenhum resultado encontrado.' :
