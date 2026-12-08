@@ -1,4 +1,4 @@
-import {validateManifest, fetchManifest} from './catalog.mjs';
+import {validateManifest, fetchManifest, lookupPin} from './catalog.mjs';
 
 const WIRE = '1.1.0';
 const MAPPING = 'cnpj_base_prefix_or_base36_mod_100_v1';
@@ -14,6 +14,8 @@ export function shardV11(root) {
 export function validateAtomicV11Index(raw) {
   const manifest = validateManifest(raw);
   for (const {date, files} of manifest.snapshots) {
+    lookupPin(files, date);
+    if (Object.hasOwn(files.lookups, 'shards')) throw new Error('Lookup 1.1 não pode ser particionado');
     const layer = files.companies;
     if (Object.hasOwn(files, 'companies_zip') || layer?.schema_version !== WIRE ||
         layer.shard_by !== MAPPING || !Array.isArray(layer.shards) || layer.shards.length !== 100) {

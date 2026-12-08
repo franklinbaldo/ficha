@@ -12,3 +12,28 @@ test('seleção explícita nunca carrega o outro índice',async()=>{let old=0,ne
 test('v11 member and lookup are scoped to selected month, SHA-256 real, codec synthetic',async()=>{const calls=[];const decoded={cnpj_base_text:'CA000001',snapshot_yyyymm:202608,qtd_estabelecimentos:1,estabelecimentos:[{cnpj_ordem_text:'0001',cnpj_dv:51,municipio_codigo:1,cnae_principal_codigo:1}]};const result=await fetchCompanyV11ByCnpj(manifest,date,cnpj,{fetchImpl:async url=>{calls.push(url);return new Response(url.endsWith('.pb')?Uint8Array.of(1):lookupBytes)},loadDecoder:async()=>({decodeCompany:()=>decoded})});assert.deepEqual(calls,['https://archive.org/download/ficha-2026-08/wire-1.1/companies-42.zip/CA/000/001.pb','https://archive.org/download/ficha-2026-08/lookups.json']);assert.equal(result.data.municipio_nome,'Agosto');assert.equal(result.data.cnpj,cnpj);assert.equal(requireCompanyIndexResult('1.1',result),result);assert.throws(()=>requireCompanyIndexResult('1.0',result),/divergente/);});
 test('incompatible selections fail before loading decoder; 404 does not fetch lookup',async()=>{let decoder=0,gets=0;const options={loadDecoder:async()=>{decoder++;return {decodeCompany:()=>{throw Error('unexpected')}}},fetchImpl:async()=>{gets++;return new Response(null,{status:404})}};await assert.rejects(fetchCompanyV11ByCnpj(manifest,legacyDate,cnpj,options));await assert.rejects(fetchCompanyByCnpj(manifest,date,cnpj,options));assert.deepEqual([decoder,gets],[0,0]);const res=await fetchCompanyV11ByCnpj(manifest,date,cnpj,options);assert.equal(res.state,'artifact-unavailable');assert.deepEqual([decoder,gets],[1,1]);});
 test('index absence is distinct and never falls back',async()=>{const urls=[];const m=await fetchAtomicV11Index({fetchImpl:async url=>{urls.push(url);return new Response(null,{status:404})}});assert.equal(m,null);assert.deepEqual(urls,['/ficha/manifest-atomic-v1.1.json']);assert.equal(validateAtomicV11Index(manifest),manifest);});
+
+test('índice 1.1 recusa lookup sem identidade antes de consultar empresa', async () => {
+  const mutations = [
+    f => delete f.lookups,
+    f => f.lookups.url = 'https://archive.org/download/ficha-2026-07/lookups.json',
+    f => f.lookups.size = 0,
+    f => f.lookups.size = 1024*1024+1,
+    f => f.lookups.size = '100',
+    f => delete f.lookups.sha256,
+    f => f.lookups.sha256 = 'A'.repeat(64),
+    f => f.lookups.sha256 = ['a'.repeat(64)],
+    f => f.lookups.shards = [],
+  ];
+  for (const mutate of mutations) {
+    const bad = structuredClone(manifest);
+    mutate(bad.snapshots[0].files);
+    assert.throws(() => validateAtomicV11Index(bad), /lookup/i);
+    let calls = 0;
+    await assert.rejects(fetchCompanyV11ByCnpj(bad,date,cnpj,{
+      loadDecoder:async()=>{calls++;throw Error('unexpected decoder')},
+      fetchImpl:async()=>{calls++;throw Error('unexpected GET')}
+    }), /lookup/i);
+    assert.equal(calls,0);
+  }
+});
