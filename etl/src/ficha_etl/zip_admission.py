@@ -20,7 +20,13 @@ class AdmissionBudget:
     members: int = 0
 
 
-def extract_admitted_zip(zip_path, dest_dir, *, open_sink=lambda path: path.open("xb"), budget=None):
+def extract_admitted_zip(
+    zip_path,
+    dest_dir,
+    *,
+    open_sink=lambda path: path.open("xb"),
+    budget=None,
+):
     """Extract an admitted flat ZIP into a fresh destination.
 
     This is the experimental B route. No production caller selects it yet;
