@@ -300,11 +300,15 @@ export async function mountExplore(doc,{loadManifest=fetchManifest}={}) {
   try{
     const manifest=await loadManifest();
     const snaps=snapshotsDescending(manifest);
-    const requested=params().get('competencia');
-    const known=snaps.some(s=>s.date===requested);
-    let notice=requested && !known
-      ? 'Competência solicitada indisponível; usando a referência '+manifest.current+'. ' : '';
-    populateDateSelect(doc,select,manifest,known ? requested : manifest.current);
+    const requested=params().getAll('competencia');
+    const valid=requested.length===0 || (requested.length===1 &&
+      snaps.some(s=>s.date===requested[0]));
+    populateDateSelect(doc,select,manifest,valid ? requested[0] || manifest.current : manifest.current);
+    if(!valid){
+      option(doc,select,'','Selecione uma competência');
+      select.options[select.options.length-1].disabled=true;
+      select.value='';
+    }
     const kinds=countKinds(manifest);
     kindSelect.replaceChildren();
     for(const kind of kinds) option(doc,kindSelect,kind,kind.replaceAll('_',' '));
@@ -322,21 +326,33 @@ export async function mountExplore(doc,{loadManifest=fetchManifest}={}) {
       const totals=catalogueTotals(snap);
       counter.textContent=totals.fileCount+' arquivos · '+formatBytes(totals.bytes)+' declarados';
       const visible=renderExploreAssets(doc,output,manifest,select.value,filter.value);
-      return notice+'Exibindo '+visible+' de '+totals.fileCount+' arquivos declarados em '+select.value+'. Tamanhos do manifesto, não quantidade de empresas nem indicadores por UF.';
+      return 'Exibindo '+visible+' de '+totals.fileCount+' arquivos declarados em '+select.value+'. Tamanhos do manifesto, não quantidade de empresas nem indicadores por UF.';
     };
-    const commitPaint=message=>{
-      setParams({competencia:select.value});
+    const commitPaint=(message,updateUrl=true)=>{
+      if(updateUrl) setParams({competencia:select.value});
       status(state,message);
     };
     const guarded=fn=>()=>{ if(active) { try{fn();}catch(error){fail(error);} } };
-    const initial=paint();
+    const initial=valid ? paint() : null;
     repaintSeries();
-    commitPaint(initial);
-    select.addEventListener('change',guarded(()=>{notice='';commitPaint(paint());}));
-    filter.addEventListener('input',guarded(()=>commitPaint(paint())));
+    if(valid) commitPaint(initial);
+    else {
+      output.replaceChildren();
+      counter.textContent='Selecione uma competência para explorar os arquivos.';
+      status(state,'Competência solicitada inválida ou ambígua. Selecione uma competência.',true);
+    }
+    select.addEventListener('change',guarded(()=>{
+      if(!snaps.some(s=>s.date===select.value)) return;
+      commitPaint(paint());
+      filter.disabled=false;
+    }));
+    filter.addEventListener('input',guarded(()=>{
+      if(!filter.disabled) commitPaint(paint(),false);
+    }));
     kindSelect.addEventListener('change',guarded(repaintSeries));
     active=true;
-    select.disabled=filter.disabled=false;
+    select.disabled=false;
+    filter.disabled=!valid;
     kindSelect.disabled=!kinds.length;
   }catch(error){fail(error);}
 }
