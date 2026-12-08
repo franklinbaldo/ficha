@@ -79,9 +79,7 @@ def test_real_extract_all_uses_pins(tmp_path, staged):
 
 
 @pytest.mark.parametrize("when", ["before_last", "after_last"])
-def test_transform_stops_before_load_on_late_cohort_mutation(
-    tmp_path, staged, monkeypatch, when
-):
+def test_transform_stops_before_load_on_late_cohort_mutation(tmp_path, staged, monkeypatch, when):
     from ficha_etl import transform
 
     cohort = RawCohort.from_staged("2026-08", "run-a", tmp_path, staged)
