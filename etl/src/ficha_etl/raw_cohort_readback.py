@@ -1,0 +1,71 @@
+"""Offline readback of a pinned cohort; observations do not authorize publication."""
+
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import BinaryIO
+
+from .raw_cohort import RawCohort, RawPin
+
+
+@dataclass(frozen=True)
+class ReadbackObservation:
+    month: str
+    run_id: str
+    cohort_sha256: str
+    descriptor_sha256: str
+
+
+def observe_readback(
+    cohort: RawCohort,
+    descriptor_sha256: str,
+    open_object: Callable[[RawPin], BinaryIO],
+    checkpoint: Path,
+) -> ReadbackObservation:
+    """Verify all bytes via the injected reader, then record a historical observation.
+
+    The caller owns transport, descriptor authentication and immutable namespace.
+    A checkpoint never skips readback or proves current availability or authority.
+    """
+    if len(descriptor_sha256) != 64 or any(c not in "0123456789abcdef" for c in descriptor_sha256):
+        raise ValueError("invalid descriptor digest")
+    observation = ReadbackObservation(
+        cohort.month, cohort.run_id, cohort.identity, descriptor_sha256
+    )
+    for pin in cohort.pins:
+        digest = hashlib.sha256()
+        count = 0
+        with open_object(pin) as stream:
+            while chunk := stream.read(65536):
+                count += len(chunk)
+                if count > pin.size:
+                    raise ValueError(f"readback exceeds pin: {pin.name}")
+                digest.update(chunk)
+        if count != pin.size or digest.hexdigest() != pin.sha256:
+            raise ValueError(f"readback differs from pin: {pin.name}")
+    insert_sql = "INSERT INTO raw_readback_observation VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING"
+    db = sqlite3.connect(checkpoint)
+    try:
+        with db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS raw_readback_observation ("
+                "month TEXT NOT NULL, run_id TEXT NOT NULL, cohort_sha256 TEXT NOT NULL, "
+                "descriptor_sha256 TEXT NOT NULL, "
+                "PRIMARY KEY(month, run_id, cohort_sha256, descriptor_sha256))"
+            )
+            db.execute(
+                insert_sql,
+                (
+                    observation.month,
+                    observation.run_id,
+                    observation.cohort_sha256,
+                    observation.descriptor_sha256,
+                ),
+            )
+    finally:
+        db.close()
+    return observation
