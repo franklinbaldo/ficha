@@ -310,10 +310,14 @@ def _reusable_part_manifest(
     part: int,
     remote: Any,
     code: dict[str, str],
-    allow_local_override: bool = False,
+    explicit_override: bool = False,
 ) -> dict[str, Any] | None:
+    raw_dir = canonical_history._raw_cache_dir(  # noqa: SLF001
+        paths["raw_dir"], remote, explicit_override=explicit_override
+    )
+    raw_zip = raw_dir / remote.name
     required = (
-        paths["raw_dir"] / remote.name,
+        raw_zip,
         paths["output"],
         paths["report"],
         paths["metrics"],
@@ -323,7 +327,7 @@ def _reusable_part_manifest(
         return None
     try:
         payload = canonical_history._load_json(paths["manifest"])  # noqa: SLF001
-        expected_zip = canonical_history._sha256(paths["raw_dir"] / remote.name)  # noqa: SLF001
+        expected_zip = canonical_history._sha256(raw_zip)  # noqa: SLF001
         expected_output = canonical_history._sha256(paths["output"])  # noqa: SLF001
         expected_report = canonical_history._sha256(paths["report"])  # noqa: SLF001
         expected_metrics = canonical_history._sha256(paths["metrics"])  # noqa: SLF001
@@ -336,7 +340,9 @@ def _reusable_part_manifest(
             and payload.get("code") == code
             and payload["source"]["name"] == remote.name
             and payload["source"]["url"] == remote.url
-            and (allow_local_override or payload["source"]["acquisition"] != "local-override")
+            and canonical_history._cache_acquisition_matches(  # noqa: SLF001
+                payload["source"]["acquisition"], explicit_override=explicit_override
+            )
             and payload["source"]["zip"]["sha256"] == expected_zip
             and payload["output"]["sha256"] == expected_output
             and payload["report"]["sha256"] == expected_report
@@ -371,9 +377,16 @@ def run_part_checkpoint(
             part=part,
             remote=remote,
             code=code,
-            allow_local_override=zip_override is not None,
+            explicit_override=zip_override is not None,
         )
-        if reusable is not None:
+        if reusable is not None and (
+            zip_override is None
+            or (
+                zip_override.is_file()
+                and canonical_history._sha256(zip_override)  # noqa: SLF001
+                == reusable["source"]["zip"]["sha256"]
+            )
+        ):
             return PartCheckpointResult(
                 root, paths["output"], paths["report"], paths["manifest"], True, reusable
             )
