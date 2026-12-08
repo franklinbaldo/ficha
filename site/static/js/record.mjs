@@ -15,6 +15,7 @@ export const RECORD_FIELDS = Object.freeze([
   ['data_opcao_simples','Data da opção pelo Simples'],
   ['data_exclusao_simples','Data da exclusão do Simples'],
   ['data_opcao_mei','Data da opção pelo MEI'],
+  ['data_exclusao_mei','Data da exclusão do MEI'],
 ]);
 
 export function canonicalCnpj(value) {
