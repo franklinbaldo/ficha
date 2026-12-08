@@ -467,6 +467,8 @@ def update_manifest(manifest_path: Path, snapshot_entry: dict, *, opt_in_v11: bo
                 if existing["date"] in seen_dates:
                     raise ValueError("duplicate opt-in 1.1 competence")
                 seen_dates.add(existing["date"])
+            if not seen_dates or manifest.get("current") != max(seen_dates):
+                raise ValueError("invalid opt-in 1.1 current watermark")
     else:
         log.info("manifest.json não existe — criando do zero")
         manifest = {"current": month, "snapshots": []}

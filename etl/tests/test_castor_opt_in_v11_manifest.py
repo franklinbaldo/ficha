@@ -276,3 +276,25 @@ def test_historical_v11_replacement_keeps_other_month_byte_identities(tmp_path: 
     assert after == {"current": "2026-09", "snapshots": [september, corrected_august]}
     assert after["snapshots"][0] == before["snapshots"][0]
     assert legacy.read_bytes() == b"legacy discovery stays unchanged\n"
+
+
+@pytest.mark.parametrize(
+    ("current", "dates"),
+    [
+        ({}, ["2026-08"]),
+        ({"current": None}, ["2026-08"]),
+        ({"current": "2026-11"}, ["2026-08"]),
+        ({"current": "2026-08"}, ["2026-08", "2026-09"]),
+        ({"current": "2026-08"}, []),
+        ({"current": 8}, ["2026-08"]),
+    ],
+)
+def test_invalid_retained_watermark_preserves_index(
+    tmp_path: Path, current: dict, dates: list[str]
+) -> None:
+    index = tmp_path / "manifest-atomic-v1.1.json"
+    before = json.dumps({**current, "snapshots": [_entry(date) for date in dates]}).encode()
+    index.write_bytes(before)
+    with pytest.raises(ValueError, match="current watermark"):
+        update_manifest(index, _entry("2026-10"), opt_in_v11=True)
+    assert index.read_bytes() == before
