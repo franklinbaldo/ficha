@@ -312,7 +312,8 @@ def _reusable_part_manifest(
     code: dict[str, str],
     allow_local_override: bool = False,
 ) -> dict[str, Any] | None:
-    raw_zip = canonical_history._raw_cache_dir(paths["raw_dir"], remote) / remote.name  # noqa: SLF001
+    raw_dir = canonical_history._raw_cache_dir(paths["raw_dir"], remote)  # noqa: SLF001
+    raw_zip = raw_dir / remote.name
     required = (
         raw_zip,
         paths["output"],
