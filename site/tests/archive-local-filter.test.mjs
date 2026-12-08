@@ -79,7 +79,7 @@ async function withUrl(fn) {
   }
 }
 
-test('Acervo filtra somente chave, sem perder totais, digest ou URL segura',()=>{
+test('Acervo filtra por chave, sem perder totais, digest ou URL segura',()=>{
   const doc=documentWith(), root=new FakeElement();
   const data=manifest();
   assert.deepEqual(renderArchiveSelection(doc,root,data,'2026-07','COMPANIES/00'),
@@ -219,4 +219,20 @@ test('Fonte SSG fornece rótulo, contagem viva e limpeza acessíveis',()=>{
   assert.match(html,/<button type="button" id="acervo-limpar"[^>]* disabled>/);
   assert.match(html,/<p id="acervo-contagem" role="status" aria-live="polite" aria-atomic="true"/);
   assert.match(html,/<div id="acervo-resultado" role="region" aria-label="Arquivos declarados no manifesto"><\/div>/);
+});
+
+test('Acervo encontra nome real do arquivo sem pesquisar host, query ou URL insegura',()=>{
+  const doc=documentWith(),root=new FakeElement();
+  const data={current:'2026-07',snapshots:[{date:'2026-07',files:{
+    companies:{shards:[{shard:'00',url:'https://archive.org/download/example/companies-00.zip?token=irrelevante'}]},
+    other:{url:'https://archive.org/download/example/Rela%C3%A7%C3%A3o.zip'},
+    malformed:{url:'https://archive.org/download/example/bad%ZZ.zip'},
+    unsafe:{url:'javascript:companies-99.zip'},
+  }}]};
+  for(const [term,expected] of [
+    ['COMPANIES-00.ZIP',1],['companies/00',1],['relação.zip',1],
+    ['bad%zz.zip',1],['irrelevante',0],['archive.org',0],
+    ['companies-99.zip',0],['',4],
+  ]) assert.deepEqual(renderArchiveSelection(doc,root,data,'2026-07',term),
+    {shown:expected,total:4},term);
 });
