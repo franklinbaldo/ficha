@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -83,6 +84,34 @@ def observe_http_readback(
         raise ValueError("readback differs from cohort")
     _record_observation(observation, checkpoint)
     return observation
+
+
+def observe_descriptor_http_readback(
+    client: httpx.Client,
+    cohort: RawCohort,
+    descriptor_path: Path,
+    checkpoint: Path,
+) -> ReadbackObservation:
+    """Observe the exact serialized local production descriptor, not a supplied hash.
+
+    The descriptor and its local cohort binding are observations, not an
+    authenticated source or a publication authority. The caller must use
+    run-owned staging and an isolated transport for offline tests.
+    """
+    raw = descriptor_path.read_bytes()
+    descriptor = json.loads(raw)
+    if not isinstance(descriptor, dict) or descriptor.get("date") != cohort.month:
+        raise ValueError("descriptor does not match cohort month")
+    source = descriptor.get("source_attestation")
+    if not isinstance(source, dict) or (
+        source.get("schema") != "ficha-parsed-source-receipt-binding-v1"
+        or source.get("month") != cohort.month
+        or source.get("run_id") != cohort.run_id
+        or source.get("local_cohort_sha256") != cohort.identity
+        or source.get("raw_upload_status") != "pending"
+    ):
+        raise ValueError("descriptor lacks matching pending local cohort binding")
+    return observe_http_readback(client, cohort, hashlib.sha256(raw).hexdigest(), checkpoint)
 
 
 def _record_observation(observation: ReadbackObservation, checkpoint: Path) -> None:

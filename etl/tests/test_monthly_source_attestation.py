@@ -323,15 +323,16 @@ def test_produce_prepared_cohort_is_local_and_attempt_bound(tmp_path, monkeypatc
     monkeypatch.setattr(cli.transform, "transform_snapshot", transform)
     monkeypatch.setattr(cli, "run_monthly_gate", lambda *args: calls.append("key-gate"))
     monkeypatch.setattr(cli, "build_production_descriptor", lambda *args: _descriptor())
-    monkeypatch.setattr(
-        cli, "write_production_descriptor", lambda path, data: path.write_text(json.dumps(data))
-    )
     if scenario == "local":
         cli.command_produce(args, cohort=cohort)
         assert calls == ["transform", "key-gate"]
         descriptor = json.loads(args.descriptor.read_text())
         assert descriptor["source_attestation"]["raw_upload_status"] == "pending"
         assert descriptor["source_attestation"]["run_id"] == cohort.run_id
+        assert descriptor["source_attestation"]["local_cohort_sha256"] == cohort.identity
+        assert "raw_custody" not in descriptor
+        with pytest.raises(ValueError, match="raw source upload did not complete"):
+            cli._require_source_attestation(args.month, args.output_dir, descriptor)
     else:
         with pytest.raises(ValueError, match="prepared cohort requires"):
             cli.command_produce(args, cohort=cohort)

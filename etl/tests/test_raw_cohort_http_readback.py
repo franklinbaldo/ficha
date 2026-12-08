@@ -1,6 +1,7 @@
 """Offline integration of the real HTTP batch reader and cohort checkpoint."""
 
 import hashlib
+import json
 import sqlite3
 import zipfile
 from contextlib import closing
@@ -8,8 +9,12 @@ from contextlib import closing
 import httpx
 import pytest
 
+from ficha_etl.manifest import write_production_descriptor
 from ficha_etl.raw_cohort import RawCohort
-from ficha_etl.raw_cohort_readback import observe_http_readback
+from ficha_etl.raw_cohort_readback import (
+    observe_descriptor_http_readback,
+    observe_http_readback,
+)
 from ficha_etl.raw_readback import RawReadbackError, readback_raw_batch
 from ficha_etl.sources import canonical_inventory
 
@@ -66,6 +71,59 @@ def test_cohort_http_readback_checkpoint(tmp_path):
         with pytest.raises(RawReadbackError, match="body differs"):
             observe_http_readback(client, cohort, "b" * 64, checkpoint)
         assert requests == expected_gets
+
+        # The new boundary hashes the descriptor bytes on disk, not a caller's
+        # arbitrary digest, and validates the exact local cohort before I/O.
+        corrupt.clear()
+        descriptor_path = tmp_path / "descriptor.json"
+        descriptor_checkpoint = tmp_path / "descriptor.sqlite"
+        source = {
+            "schema": "ficha-parsed-source-receipt-binding-v1",
+            "month": cohort.month,
+            "run_id": cohort.run_id,
+            "local_cohort_sha256": cohort.identity,
+            "raw_upload_status": "pending",
+        }
+        descriptor = {"date": cohort.month, "source_attestation": source}
+        for key, bad in (
+            ("local_cohort_sha256", "0" * 64),
+            ("run_id", "other-run"),
+            ("month", "2026-07"),
+            ("raw_upload_status", "complete"),
+        ):
+            requests.clear()
+            write_production_descriptor(
+                descriptor_path, {**descriptor, "source_attestation": {**source, key: bad}}
+            )
+            with pytest.raises(ValueError, match="descriptor"):
+                observe_descriptor_http_readback(
+                    client, cohort, descriptor_path, descriptor_checkpoint
+                )
+            assert not requests and not descriptor_checkpoint.exists()
+
+        write_production_descriptor(descriptor_path, descriptor)
+        for _ in range(2):
+            raw = descriptor_path.read_bytes()
+            requests.clear()
+            observed = observe_descriptor_http_readback(
+                client, cohort, descriptor_path, descriptor_checkpoint
+            )
+            assert requests == expected_gets
+            assert observed.descriptor_sha256 == hashlib.sha256(raw).hexdigest()
+            assert descriptor_path.read_bytes() == raw
+            assert json.loads(raw)["source_attestation"]["raw_upload_status"] == "pending"
+            # Semantically identical JSON but a distinct byte observation.
+            descriptor_path.write_bytes(raw + b"\n")
+        with closing(sqlite3.connect(descriptor_checkpoint)) as db:
+            rows = db.execute(
+                "SELECT month, run_id, cohort_sha256, descriptor_sha256 "
+                "FROM raw_readback_observation"
+            ).fetchall()
+        final_raw = descriptor_path.read_bytes()
+        assert set(rows) == {
+            (cohort.month, cohort.run_id, cohort.identity, hashlib.sha256(raw).hexdigest())
+            for raw in (final_raw[:-1], final_raw[:-2])
+        }
 
     with closing(sqlite3.connect(checkpoint)) as db:
         assert db.execute("SELECT * FROM raw_readback_observation").fetchall() == [

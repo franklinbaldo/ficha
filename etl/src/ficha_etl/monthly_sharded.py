@@ -413,6 +413,9 @@ def command_produce(args: argparse.Namespace, *, cohort: RawCohort | None = None
     # ZIP custody and retry pinning remain separate requirements under #281.
     descriptor = build_production_descriptor(month, output_dir)
     _bind_source_receipt(month, output_dir, descriptor)
+    if cohort is not None:
+        # A local observation only; raw upload stays pending.
+        descriptor["source_attestation"]["local_cohort_sha256"] = cohort.identity
     write_production_descriptor(descriptor_path, descriptor)
 
     if not args.skip_raw_upload:
