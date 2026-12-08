@@ -17,6 +17,7 @@ import zipfile
 from pathlib import Path
 
 import duckdb
+import httpx
 import pytest
 
 from ficha_etl import estabelecimento_key_audit as key_audit
@@ -278,7 +279,10 @@ def test_tampered_checkpoint_output_invalidates_resume(tmp_path, monkeypatch):
     zip_path = tmp_path / "fixture.zip"
     root = tmp_path / "run"
     _write_zip(zip_path, [_row()])
-    first = key_audit.run_part_checkpoint("2026-04", 0, root, zip_override=zip_path)
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, content=zip_path.read_bytes()))
+    ) as client:
+        first = key_audit.run_part_checkpoint("2026-04", 0, root, client=client)
     first.output_path.write_bytes(b"tampered")
 
     calls = 0
@@ -290,7 +294,10 @@ def test_tampered_checkpoint_output_invalidates_resume(tmp_path, monkeypatch):
         return original(*args, **kwargs)
 
     monkeypatch.setattr(key_audit, "run_part_key_audit_with_metrics", counted)
-    second = key_audit.run_part_checkpoint("2026-04", 0, root)
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: pytest.fail("unexpected download"))
+    ) as client:
+        second = key_audit.run_part_checkpoint("2026-04", 0, root, client=client)
 
     assert calls == 1
     assert second.reused is False
@@ -319,7 +326,7 @@ def test_code_fingerprint_change_invalidates_resume(tmp_path, monkeypatch):
         "_code_fingerprints",
         lambda: {**original_fingerprints(), "estabelecimento_key_audit": "changed"},
     )
-    result = key_audit.run_part_checkpoint("2026-04", 0, root)
+    result = key_audit.run_part_checkpoint("2026-04", 0, root, zip_override=zip_path)
 
     assert result.reused is False
     assert calls == 1
@@ -388,3 +395,39 @@ def test_full_ten_part_offline_run_reports_a_real_cross_part_duplicate(tmp_path)
     assert result.report_path.exists()
     assert result.report["snapshot_month"] == "2026-04"
     assert result.report["duckdb_version"]
+
+
+@pytest.mark.parametrize("cold", [False, True])
+@pytest.mark.parametrize("force", [False, True])
+def test_override_never_supplies_remote_key_checkpoint(tmp_path, cold, force):
+    root = tmp_path / "run"
+    remote_zip = tmp_path / "remote.zip"
+    override = tmp_path / "override.zip"
+    _write_zip(remote_zip, [_row()])
+    _write_zip(override, [_row(), _row(cnpj_ordem="0002")])
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200, content=remote_zip.read_bytes())
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        if not cold:
+            key_audit.run_part_checkpoint("2026-04", 0, root, client=client)
+        explicit = key_audit.run_part_checkpoint(
+            "2026-04", 0, root, zip_override=override, client=client
+        )
+        assert json.loads(explicit.report_path.read_text())["rows_raw"] == 2
+        remote = key_audit.run_part_checkpoint("2026-04", 0, root, force=force, client=client)
+        same = key_audit.run_part_checkpoint("2026-04", 0, root, client=client)
+
+    assert len(seen) == 1
+    assert not remote.reused
+    assert same.reused
+    assert json.loads(remote.report_path.read_text())["rows_raw"] == 1
+    source = remote.manifest["source"]
+    assert source["acquisition"] == ("downloaded" if cold else "local-cache")
+    assert Path(source["zip"]["path"]).read_bytes() == remote_zip.read_bytes()
+    explicit_path = Path(explicit.manifest["source"]["zip"]["path"])
+    assert explicit_path != Path(source["zip"]["path"])
+    assert explicit_path.read_bytes() == override.read_bytes()

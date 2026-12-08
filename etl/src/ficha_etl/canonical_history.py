@@ -147,12 +147,21 @@ def _copy_override(source: Path, target: Path) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def _raw_cache_dir(raw_dir: Path, remote: RemoteFile) -> Path:
-    """Bind complete and partial ZIPs to their requested source URL.
+def _raw_cache_dir(
+    raw_dir: Path, remote: RemoteFile, *, explicit_override: bool = False
+) -> Path:
+    """Bind complete and partial ZIPs to URL and acquisition origin.
 
-    Legacy flat caches have no source identity and must not be reused.
+    Legacy flat and URL-only caches may contain an explicit override.
     """
-    return raw_dir / hashlib.sha256(remote.url.encode("utf-8")).hexdigest()
+    namespace = "explicit-overrides" if explicit_override else "remote-v2"
+    return raw_dir / namespace / hashlib.sha256(remote.url.encode("utf-8")).hexdigest()
+
+
+def _cache_acquisition_matches(acquisition: str, *, explicit_override: bool) -> bool:
+    if explicit_override:
+        return acquisition == "local-override"
+    return acquisition in ("downloaded", "range-resume", "local-cache")
 
 
 def _ensure_zip(
@@ -162,7 +171,7 @@ def _ensure_zip(
     zip_override: Path | None,
     client: httpx.Client | None,
 ) -> tuple[Path, str]:
-    raw_dir = _raw_cache_dir(raw_dir, remote)
+    raw_dir = _raw_cache_dir(raw_dir, remote, explicit_override=zip_override is not None)
     target = raw_dir / remote.name
     if zip_override is not None:
         _copy_override(zip_override, target)
@@ -215,9 +224,10 @@ def _reusable_manifest(
     remote: RemoteFile,
     sample_size: int,
     code: dict[str, str],
+    explicit_override: bool = False,
 ) -> dict[str, Any] | None:
     required = (
-        _raw_cache_dir(paths["raw_dir"], remote) / remote.name,
+        _raw_cache_dir(paths["raw_dir"], remote, explicit_override=explicit_override) / remote.name,
         paths["output"],
         paths["quality"],
         paths["metrics"],
@@ -243,6 +253,9 @@ def _reusable_manifest(
             and payload["sample_size"] == sample_size
             and payload["source"]["name"] == remote.name
             and payload["source"]["url"] == remote.url
+            and _cache_acquisition_matches(
+                payload["source"]["acquisition"], explicit_override=explicit_override
+            )
             and payload["code"] == code
             and payload["source"]["zip"]["sha256"] == expected["source_zip"]
             and payload["output"]["sha256"] == expected["output"]
@@ -296,6 +309,7 @@ def run_historical_shadow(
             remote=remote,
             sample_size=sample_size,
             code=code,
+            explicit_override=zip_override is not None,
         )
         if reusable is not None and (
             zip_override is None

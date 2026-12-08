@@ -417,5 +417,8 @@ def test_historical_failed_admission_never_reaches_writer(
     assert "csv" not in receipt["source"]
     assert _sha(source) == frozen
     remote = canonical_history.estabelecimento_remote("2026-04", 0)
-    raw_zip = canonical_history._raw_cache_dir(paths["raw_dir"], remote) / remote.name
+    raw_zip = (
+        canonical_history._raw_cache_dir(paths["raw_dir"], remote, explicit_override=True)
+        / remote.name
+    )
     assert _sha(raw_zip) == frozen

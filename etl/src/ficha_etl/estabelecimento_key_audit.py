@@ -310,9 +310,11 @@ def _reusable_part_manifest(
     part: int,
     remote: Any,
     code: dict[str, str],
-    allow_local_override: bool = False,
+    explicit_override: bool = False,
 ) -> dict[str, Any] | None:
-    raw_dir = canonical_history._raw_cache_dir(paths["raw_dir"], remote)  # noqa: SLF001
+    raw_dir = canonical_history._raw_cache_dir(  # noqa: SLF001
+        paths["raw_dir"], remote, explicit_override=explicit_override
+    )
     raw_zip = raw_dir / remote.name
     required = (
         raw_zip,
@@ -338,7 +340,9 @@ def _reusable_part_manifest(
             and payload.get("code") == code
             and payload["source"]["name"] == remote.name
             and payload["source"]["url"] == remote.url
-            and (allow_local_override or payload["source"]["acquisition"] != "local-override")
+            and canonical_history._cache_acquisition_matches(  # noqa: SLF001
+                payload["source"]["acquisition"], explicit_override=explicit_override
+            )
             and payload["source"]["zip"]["sha256"] == expected_zip
             and payload["output"]["sha256"] == expected_output
             and payload["report"]["sha256"] == expected_report
@@ -373,7 +377,7 @@ def run_part_checkpoint(
             part=part,
             remote=remote,
             code=code,
-            allow_local_override=zip_override is not None,
+            explicit_override=zip_override is not None,
         )
         if reusable is not None and (
             zip_override is None

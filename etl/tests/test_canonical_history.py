@@ -135,12 +135,10 @@ def test_tampered_output_invalidates_resume_but_reuses_cached_zip(tmp_path, monk
     zip_path = tmp_path / "fixture.zip"
     root = tmp_path / "run"
     _write_zip(zip_path, [_row()])
-    first = canonical_history.run_historical_shadow(
-        "2026-04",
-        0,
-        root,
-        zip_override=zip_path,
-    )
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, content=zip_path.read_bytes()))
+    ) as client:
+        first = canonical_history.run_historical_shadow("2026-04", 0, root, client=client)
     first.output_path.write_bytes(b"tampered")
 
     calls = 0
@@ -152,7 +150,10 @@ def test_tampered_output_invalidates_resume_but_reuses_cached_zip(tmp_path, monk
         return original(*args, **kwargs)
 
     monkeypatch.setattr(canonical_shadow, "run_shadow_part", counted)
-    second = canonical_history.run_historical_shadow("2026-04", 0, root)
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: pytest.fail("unexpected download"))
+    ) as client:
+        second = canonical_history.run_historical_shadow("2026-04", 0, root, client=client)
 
     assert calls == 1
     assert second.reused is False
@@ -207,6 +208,7 @@ def test_sample_size_or_code_change_invalidates_resume(tmp_path, monkeypatch):
         0,
         root,
         sample_size=0,
+        zip_override=zip_path,
     )
     assert changed_sample.reused is False
     assert calls == 1
@@ -222,6 +224,7 @@ def test_sample_size_or_code_change_invalidates_resume(tmp_path, monkeypatch):
         0,
         root,
         sample_size=0,
+        zip_override=zip_path,
     )
     assert changed_code.reused is False
     assert calls == 2
@@ -354,3 +357,44 @@ def test_shared_raw_cache_does_not_resume_partial_from_another_url(tmp_path, nam
     assert target.read_bytes() == payload
     assert (a_dir / name).read_bytes() == b"partial from April"
     assert target != raw / name
+
+
+@pytest.mark.parametrize("cold", [False, True])
+@pytest.mark.parametrize("force", [False, True])
+def test_override_never_supplies_remote_history(tmp_path, cold, force):
+    root = tmp_path / "run"
+    payload = _zip_bytes([_row(nome_fantasia="Remote")])
+    override = tmp_path / "override.zip"
+    _write_zip(override, [_row(nome_fantasia="Explicit")])
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200, content=payload)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        if not cold:
+            initial = canonical_history.run_historical_shadow("2026-04", 0, root, client=client)
+            assert initial.manifest["source"]["acquisition"] == "downloaded"
+        explicit = canonical_history.run_historical_shadow(
+            "2026-04", 0, root, zip_override=override, client=client
+        )
+        remote = canonical_history.run_historical_shadow(
+            "2026-04", 0, root, force=force, client=client
+        )
+        same = canonical_history.run_historical_shadow("2026-04", 0, root, client=client)
+
+    assert seen == [canonical_history.estabelecimento_remote("2026-04", 0).url]
+    assert not explicit.reused
+    assert not remote.reused
+    assert same.reused
+    source = remote.manifest["source"]
+    assert source["acquisition"] == ("downloaded" if cold else "local-cache")
+    assert source["zip"]["sha256"] == hashlib.sha256(payload).hexdigest()
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        csv_bytes = archive.read(archive.namelist()[0])
+    assert source["csv"]["sha256"] == hashlib.sha256(csv_bytes).hexdigest()
+    explicit_path = Path(explicit.manifest["source"]["zip"]["path"])
+    assert explicit_path != Path(source["zip"]["path"])
+    assert explicit_path.read_bytes() == override.read_bytes()
+    assert Path(source["zip"]["path"]).read_bytes() == payload
