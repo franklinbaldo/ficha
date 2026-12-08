@@ -340,3 +340,67 @@ def test_produce_prepared_cohort_is_local_and_attempt_bound(tmp_path, monkeypatc
         assert not args.descriptor.exists()
         receipt = json.loads(cli._source_receipt_path(args.output_dir).read_text())
         assert receipt["status"] == "failed"
+
+
+@pytest.mark.parametrize("when", ["before_last", "after_last"])
+def test_real_produce_rejects_mutated_cohort_and_stale_attestation(tmp_path, monkeypatch, when):
+    """Exercise the real producer-to-transform boundary, not a transform stub."""
+    out, receipt_path, old_descriptor = _prepare(tmp_path, monkeypatch)
+    args = argparse.Namespace(
+        month="2026-07",
+        cache_dir=tmp_path / "cache",
+        output_dir=out,
+        descriptor=tmp_path / "descriptor.json",
+        skip_raw_upload=True,
+        no_verify=True,
+        verify_sample_size=10,
+    )
+    args.descriptor.write_text(json.dumps(old_descriptor))
+    old_bytes = args.descriptor.read_bytes()
+    root = tmp_path / "staged"
+    root.mkdir()
+    staged = {}
+    for spec in canonical_inventory():
+        path = root / spec.name
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("data.csv", spec.name)
+        body = path.read_bytes()
+        staged[spec.name] = (path, len(body), hashlib.sha256(body).hexdigest())
+    cohort = RawCohort.from_staged(args.month, "test:run:7", root, staged)
+    last = cohort.pins[-1]
+    path = staged[last.name][0]
+    body = path.read_bytes()
+    changed = bytes([body[0] ^ 1]) + body[1:]
+    real_extract = cli.transform.extract_zip
+    extracted = []
+
+    def extract_and_mutate(handle, dest_dir):
+        result = real_extract(handle, dest_dir)
+        extracted.append(dest_dir.name)
+        if when == "after_last" and dest_dir.name == last.name:
+            path.write_bytes(changed)
+        return result
+
+    def forbid(*args, **kwargs):
+        pytest.fail("rejected cohort must not reach fetch, load, gate, descriptor or upload")
+
+    monkeypatch.setattr(cli.transform, "extract_zip", extract_and_mutate)
+    monkeypatch.setattr(cli.transform.fetcher_mod, "default_chain", forbid)
+    monkeypatch.setattr(cli.transform.duckdb, "connect", forbid)
+    monkeypatch.setattr(cli, "run_monthly_gate", forbid)
+    monkeypatch.setattr(cli, "build_production_descriptor", forbid)
+    monkeypatch.setattr(cli, "write_production_descriptor", forbid)
+    monkeypatch.setattr(cli, "_require_secret", forbid)
+    monkeypatch.setattr(cli.upload, "stream_raw_zips_to_ia", forbid)
+    if when == "before_last":
+        path.write_bytes(changed)
+
+    with pytest.raises(ValueError, match="cohort digest changed"):
+        cli.command_produce(args, cohort=cohort)
+
+    expected = cohort.pins[:-1] if when == "before_last" else cohort.pins
+    assert extracted == [pin.name for pin in expected]
+    assert json.loads(receipt_path.read_text())["status"] == "failed"
+    assert args.descriptor.read_bytes() == old_bytes
+    with pytest.raises(ValueError):
+        cli._require_source_attestation(args.month, out, old_descriptor)
