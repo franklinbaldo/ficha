@@ -30,13 +30,17 @@ class Element {
   removeAttribute(){}
   addEventListener(type,cb){this[type]=cb;}
 }
+const companies = date => ({
+  shard_by:'cnpj_base_prefix_2', schema_version:'1.0.0',
+  shards:[{shard:'33',url:'https://archive.org/download/ficha-'+date+'/companies-33.zip'}],
+});
 const harness=overrides=>{
   const nodes=Object.fromEntries(['cep-form','cep-termo','cep-enviar','cep-estado','cep-lista'].map(k=>[k,new Element()]));
   const file={url:'https://example.org/addresses.parquet',size:123,sha256:'a'.repeat(64)};
   const events=[];
   const {onSubmit}=mountCepSearch({
     documentRef:{getElementById:id=>nodes[id],createElement:()=>new Element()},
-    fetchDataset:async()=>{events.push('manifest');return {date:'2026-07',files:{enderecos:file}};},
+    fetchDataset:async()=>{events.push('manifest');return {date:'2026-07',files:{enderecos:file,companies:companies('2026-07')}};},
     probeRange:async args=>{events.push(args);},
     createEngine:async()=>{events.push('engine');return {db:{terminate:async()=>events.push('close')}};},
     attach:async()=>events.push('attach'),
@@ -99,7 +103,7 @@ test('link preserva a competência consultada mesmo que current avance', async (
   let date = '2026-06';
   const h = harness({fetchDataset: async () => ({date, files:{enderecos:{
     url:'https://example.org/addresses.parquet',size:123,sha256:'a'.repeat(64),
-  }}})});
+  },companies:companies(date)}})});
   await h.submit('01234567');
   date = '2026-07';
   const link = h.nodes['cep-lista'].children[0].children[1].children[1];
@@ -107,4 +111,28 @@ test('link preserva a competência consultada mesmo que current avance', async (
   await h.submit('01234567');
   assert.equal(h.nodes['cep-lista'].children[0].children[1].children[1].href,
     '/ficha/empresa/?cnpj=33000167000101&competencia=2026-07');
+});
+
+test('CEP offers only a manifest-declared ficha or same-month acervo', async () => {
+  const date = '2026-07';
+  const file = {url:'https://example.org/addresses.parquet',size:123,sha256:'a'.repeat(64)};
+  for (const [layer,available] of [
+    [companies(date),true],
+    [undefined,false],
+    [{...companies(date),shards:[]},false],
+    [{...companies(date),shards:[...companies(date).shards,...companies(date).shards]},false],
+    [companies('2026-06'),false],
+    [{...companies(date),schema_version:'1.1.0'},false],
+  ]) {
+    const h = harness({fetchDataset:async()=>({date,files:{enderecos:file,companies:layer}}),
+      query:async()=>[{cnpj:'33000167000101'},{cnpj:'00000000E08G12'}]});
+    await h.submit('01234567');
+    const [numeric,alpha]=h.nodes['cep-lista'].children;
+    assert.equal(numeric.children[1].children[1].href, available
+      ? '/ficha/empresa/?cnpj=33000167000101&competencia='+date
+      : '/ficha/acervo/?competencia='+date);
+    assert.equal(alpha.children[1].children.length,0);
+    assert.deepEqual(h.events,[{url:file.url,size:file.size},'engine','attach','close']);
+    assert.match(h.nodes['cep-estado'].textContent,/2026-07: 2 resultados/);
+  }
 });

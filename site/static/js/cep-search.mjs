@@ -1,4 +1,4 @@
-import { validNumericCnpj } from './atomic-record.mjs';
+import { validNumericCnpj, planAtomicRecord } from './atomic-record.mjs';
 
 // CEP exato, separado da rota CNPJ/nome; nenhuma leitura no import.
 export function normalizeCep(input) {
@@ -100,11 +100,18 @@ export function mountCepSearch({
           row.cep].filter(v => v != null && v !== '').join(' · ');
         const canonical = String(row.cnpj ?? '');
         if (validNumericCnpj(canonical)) {
+          let available = true;
+          try { planAtomicRecord({snapshots: [dataset]}, dataset.date, canonical); }
+          catch { available = false; }
           const link = documentRef.createElement('a');
-          link.href = '/ficha/empresa/?cnpj=' + encodeURIComponent(canonical) +
-            '&competencia=' + encodeURIComponent(dataset.date);
-          link.textContent = 'Abrir ficha';
-          link.setAttribute('aria-label', 'Abrir ficha do CNPJ ' + canonical);
+          link.href = available
+            ? '/ficha/empresa/?cnpj=' + encodeURIComponent(canonical) +
+              '&competencia=' + encodeURIComponent(dataset.date)
+            : '/ficha/acervo/?competencia=' + encodeURIComponent(dataset.date);
+          link.textContent = available ? 'Abrir ficha' : 'Consultar acervo (ficha sem índice compatível)';
+          link.setAttribute('aria-label', available ? 'Abrir ficha do CNPJ ' + canonical :
+            'Consultar acervo da competência ' + dataset.date +
+            ' (ficha sem índice compatível para o CNPJ ' + canonical + ')');
           detail.append(' · ', link);
         }
         item.append(heading, detail);
