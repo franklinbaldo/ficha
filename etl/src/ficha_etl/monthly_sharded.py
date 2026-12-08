@@ -435,8 +435,12 @@ def command_produce(args: argparse.Namespace) -> None:
 
 def command_upload_outputs(args: argparse.Namespace) -> None:
     month = _require_month(args.month)
-    # A separately produced snapshot must not bypass the early guard.
-    _require_safe_legacy_shard_upload()
+    # Base Parquets/lookups are shared by the two wire profiles, but
+    # selecting 1.1 never grants authority to publish those bytes.
+    if getattr(args, "opt_in_v11", False):
+        _require_opt_in_v11_profile()
+    else:
+        _require_safe_legacy_shard_upload()
     descriptor = _load_descriptor(Path(args.descriptor), month)
     _require_source_attestation(month, Path(args.output_dir), descriptor)
     _require_raw_custody_authorization(month, descriptor)
@@ -799,6 +803,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=command_produce)
 
     p = sub.add_parser("upload-outputs")
+    p.add_argument("--opt-in-v11", action="store_true")
     p.add_argument("--month", required=True)
     p.add_argument("--output-dir", required=True)
     p.add_argument("--descriptor", required=True)
