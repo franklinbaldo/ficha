@@ -15,9 +15,14 @@ Cobertura:
 
 from __future__ import annotations
 
+import io
+import zipfile
+
+import httpx
 import pytest
 
 from ficha_etl import cli, smoke, upstream
+from ficha_etl.sources import RemoteFile
 
 
 def _capture(capsys):
@@ -228,3 +233,48 @@ def test_unknown_command_exits_nonzero():
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["not-a-real-command"])
     assert exc_info.value.code != 0
+
+
+@pytest.mark.parametrize("previous", [False, True])
+@pytest.mark.parametrize("valid", [False, True])
+def test_cmd_download_only_publishes_zip(tmp_path, monkeypatch, capsys, previous, valid):
+    def zip_bytes(value):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("data.csv", value)
+        return buf.getvalue()
+
+    remote = RemoteFile(name="Empresas0.zip", url="https://example.test/a", kind="empresas")
+    target = tmp_path / remote.name
+    old, new = zip_bytes("old"), zip_bytes("new")
+    if previous:
+        target.write_bytes(old)
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, content=new if valid else b"<html>error</html>")
+
+    original_client = httpx.Client
+
+    def client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return original_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", client)
+    monkeypatch.setattr(upstream, "discover_token", lambda: "tok")
+    monkeypatch.setattr(upstream, "files_for_month", lambda token, month: [remote])
+    if valid:
+        assert cli._cmd_download("2026-01", tmp_path) == 0
+        assert target.read_bytes() == new
+        assert "downloaded 1 files" in capsys.readouterr().out
+    else:
+        with pytest.raises(RuntimeError, match="not a ZIP"):
+            cli._cmd_download("2026-01", tmp_path)
+        if previous:
+            assert target.read_bytes() == old
+        else:
+            assert not target.exists()
+        assert not list((tmp_path / ".partial").rglob("*.zip"))
+        assert "downloaded 1 files" not in capsys.readouterr().out
+    assert calls == [remote.url]

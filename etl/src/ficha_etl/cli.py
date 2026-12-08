@@ -213,7 +213,7 @@ def _cmd_download(month: str, target: Path) -> int:
     files = upstream.files_for_month(token, month)
     target.mkdir(parents=True, exist_ok=True)
     auth_headers = _basic_auth_headers(token)
-    results = download_mod.download_all(files, target, extra_headers=auth_headers)
+    results = download_mod.download_all(files, target, extra_headers=auth_headers, require_zip=True)
     total = sum(r.size_bytes for r in results)
     _print(f"downloaded {len(results)} files ({total:,} bytes) to {target}")
     return 0

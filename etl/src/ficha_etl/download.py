@@ -82,6 +82,7 @@ def download_all(
     *,
     max_attempts: int = 4,
     extra_headers: dict[str, str] | None = None,
+    require_zip: bool = False,
 ) -> list[DownloadResult]:
     """Baixa todos os arquivos sequencialmente, reusando o cliente HTTP.
 
@@ -97,7 +98,9 @@ def download_all(
     ) as client:
         for i, f in enumerate(file_list, 1):
             log.info("[%d/%d] downloading %s", i, total, f.name)
-            result = download_one(f, target_dir, client=client, max_attempts=max_attempts)
+            result = download_one(
+                f, target_dir, client=client, max_attempts=max_attempts, require_zip=require_zip
+            )
             results.append(result)
             total_mb = sum(r.size_bytes for r in results) / 1024 / 1024
             log.info(
