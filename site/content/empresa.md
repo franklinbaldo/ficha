@@ -23,7 +23,7 @@ layout: product
     <div class="form-field"><label for="empresa-competencia">Competência dos dados</label><select id="empresa-competencia" name="competencia" required></select></div>
     <button class="button-primary" id="empresa-enviar" type="submit" aria-label="Abrir ficha">Abrir ficha</button>
   </form>
-  <p class="fineprint" id="empresa-index-notice">O catálogo principal utiliza o perfil numérico. A História permanece restrita ao catálogo principal.</p>
+  <p class="fineprint" id="empresa-index-notice">O catálogo principal utiliza o perfil numérico. A História permanece restrita ao catálogo principal: a comparação alfanumérica ainda não está disponível.</p>
   <p class="interface-status" id="empresa-estado" role="status" aria-live="polite">Preparando o catálogo de competências…</p>
   <div id="empresa-resultado" class="result-panel" aria-label="Ficha da empresa"></div>
   <noscript><p>Para consultar a ficha no navegador é necessário JavaScript. O <a href="/ficha/acervo/">catálogo principal</a> pode ser consultado separadamente.</p></noscript>
