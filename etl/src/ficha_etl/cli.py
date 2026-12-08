@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from contextlib import ExitStack
 import sys
+import zipfile
 from pathlib import Path
 from typing import Annotated
 
@@ -140,10 +141,15 @@ def transform_cmd(
         ),
     ] = False,
     verify_sample_size: Annotated[int, Parameter(help="Quantos CNPJs amostrar no roundtrip")] = 100,
+    admission_mode: Annotated[
+        str, Parameter(help="Admissão ZIP: a (padrão) ou b (piloto experimental)")
+    ] = "a",
 ) -> int:
     """Roda o transform completo de um mês: resolve via chain -> extract -> DuckDB
     -> escreve outputs (lookups.json sempre; parquets quando implementados)."""
-    return _cmd_transform(month, output, cache_dir, strict, verify, verify_sample_size)
+    return _cmd_transform(
+        month, output, cache_dir, strict, verify, verify_sample_size, admission_mode
+    )
 
 
 @app.command(name="pack")
@@ -292,9 +298,13 @@ def _cmd_transform(
     strict: bool,
     verify: bool,
     verify_sample_size: int,
+    admission_mode: str = "a",
 ) -> int:
     if not sources.is_valid_month(month):
         _eprint(f"error: month must be YYYY-MM, got {month!r}")
+        return 2
+    if admission_mode not in ("a", "b"):
+        _eprint(f"error: unknown ZIP admission mode: {admission_mode!r}")
         return 2
     try:
         transform.transform_snapshot(
@@ -304,8 +314,9 @@ def _cmd_transform(
             skip_unimplemented=not strict,
             verify=verify,
             verify_sample_size=verify_sample_size,
+            admission_mode=admission_mode,
         )
-    except (FileNotFoundError, NotImplementedError, RuntimeError) as exc:
+    except (OSError, NotImplementedError, RuntimeError, ValueError, zipfile.BadZipFile) as exc:
         _eprint(f"error: {exc}")
         return 1
     _print(f"transform OK — outputs em {output}")

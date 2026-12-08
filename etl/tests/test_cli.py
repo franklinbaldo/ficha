@@ -107,7 +107,9 @@ def test_transform_verify_defaults_false_unlike_run(monkeypatch):
     on the same parameter name)."""
     captured = {}
 
-    def fake_cmd_transform(month, output, cache_dir, strict, verify, verify_sample_size):
+    def fake_cmd_transform(
+        month, output, cache_dir, strict, verify, verify_sample_size, admission_mode
+    ):
         captured["verify"] = verify
         return 0
 
@@ -115,6 +117,58 @@ def test_transform_verify_defaults_false_unlike_run(monkeypatch):
     code = cli.main(["transform", "--month", "2026-01", "--output", "out"])
     assert code == 0
     assert captured["verify"] is False
+
+
+@pytest.mark.parametrize(
+    ("mode_args", "expected"),
+    [([], "a"), (["--admission-mode", "a"], "a"), (["--admission-mode", "b"], "b")],
+)
+def test_transform_admission_mode_reaches_snapshot(monkeypatch, tmp_path, mode_args, expected):
+    calls = []
+
+    def fake_snapshot(month, **kwargs):
+        calls.append((month, kwargs))
+
+    monkeypatch.setattr(cli.transform, "transform_snapshot", fake_snapshot)
+    code = cli.main(
+        ["transform", "--month", "2026-01", "--output", str(tmp_path), *mode_args]
+    )
+    assert code == 0
+    assert len(calls) == 1
+    assert calls[0][0] == "2026-01"
+    assert calls[0][1]["admission_mode"] == expected
+
+
+def test_transform_invalid_admission_mode_stops_before_snapshot(monkeypatch, capsys, tmp_path):
+    def unexpected_snapshot(*args, **kwargs):
+        pytest.fail("invalid mode must not reach transform_snapshot")
+
+    monkeypatch.setattr(cli.transform, "transform_snapshot", unexpected_snapshot)
+    code = cli.main(
+        ["transform", "--month", "2026-01", "--output", str(tmp_path), "--admission-mode", "c"]
+    )
+    assert code == 2
+    out, err = _capture(capsys)
+    assert out == ""
+    assert "unknown ZIP admission mode" in err
+
+
+@pytest.mark.parametrize(
+    "error", [RuntimeError("ZIP CRC failed"), OSError("short write"), ValueError("invalid name")]
+)
+def test_transform_b_admission_failure_is_not_success(monkeypatch, capsys, tmp_path, error):
+    def rejected_snapshot(month, **kwargs):
+        assert kwargs["admission_mode"] == "b"
+        raise error
+
+    monkeypatch.setattr(cli.transform, "transform_snapshot", rejected_snapshot)
+    code = cli.main(
+        ["transform", "--month", "2026-01", "--output", str(tmp_path), "--admission-mode", "b"]
+    )
+    assert code == 1
+    out, err = _capture(capsys)
+    assert "transform OK" not in out
+    assert str(error) in err
 
 
 def test_smoke_routes_to_cmd_smoke(monkeypatch):
