@@ -3,13 +3,12 @@
 import hashlib
 import json
 import zipfile
-from functools import partial
 from pathlib import Path
 
 import duckdb
 import pytest
 
-from ficha_etl import canonical_history, fetcher, raw_preflight, transform
+from ficha_etl import canonical_history, fetcher, raw_preflight, transform, zip_admission
 from ficha_etl.zip_admission import AdmissionBudget as _PilotBudget
 from ficha_etl.zip_admission import extract_admitted_zip as _extract_b
 
@@ -82,7 +81,7 @@ def test_monthly_real_transform_and_source_bag(tmp_path, monkeypatch):
     assert len(frozen) == 37
     print("monthly fixture SHA256:", json.dumps(frozen, sort_keys=True))
 
-    def run(root):
+    def run(root, admission_mode="a"):
         transform.transform_snapshot(
             "2026-04",
             cache_dir=root / "cache",
@@ -90,6 +89,7 @@ def test_monthly_real_transform_and_source_bag(tmp_path, monkeypatch):
             chain=fetcher.ChainedFetcher(fetchers=[_ZipDirFetcher(source)]),
             skip_unimplemented=False,
             reject_empty_estabelecimentos=True,
+            admission_mode=admission_mode,
         )
 
     def tree_sha(root):
@@ -104,11 +104,28 @@ def test_monthly_real_transform_and_source_bag(tmp_path, monkeypatch):
     assert {p.name: _sha(p) for p in source.glob("*.zip")} == frozen
     a_frozen = tree_sha(a_root)
 
-    # The limit is reached across ZIPs, not inside the first ZIP. Keep this
-    # failed attempt private and retry in a fresh root with a fresh budget.
-    failed_root = tmp_path / "b-failed"
-    failed_budget = _PilotBudget()
+    # The actual B caller owns one budget and a fresh extraction root per
+    # attempt. Retry the same cache after partial admission; no extraction
+    # monkeypatch selects B and no raw fixture is modified.
+    b_root = tmp_path / "b"
+    month_cache = b_root / "cache" / "2026-04"
+    legacy = month_cache / "extracted" / "sentinel.txt"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(b"previous extraction")
+    monkeypatch.delenv("FICHA_DROP_ZIPS_AFTER_LOAD", raising=False)
     failed_calls = []
+    failed_budgets = []
+
+    def witness_b(calls, budgets):
+        def traced(zip_path, dest_dir, *, budget):
+            budgets.append(budget)
+            return _witness_extract(
+                lambda path, dest: _extract_b(path, dest, budget=budget),
+                expected,
+                calls,
+            )(zip_path, dest_dir)
+
+        return traced
 
     def forbidden_connect(*args, **kwargs):
         pytest.fail("DuckDB must not be opened after a failed admission")
@@ -117,36 +134,37 @@ def test_monthly_real_transform_and_source_bag(tmp_path, monkeypatch):
         scoped.setattr(raw_preflight, "_MAX_RAW_MEMBERS", 1)
         scoped.setattr(duckdb, "connect", forbidden_connect)
         scoped.setattr(
-            transform,
-            "extract_zip",
-            _witness_extract(partial(_extract_b, budget=failed_budget), expected, failed_calls),
+            zip_admission, "extract_admitted_zip", witness_b(failed_calls, failed_budgets)
         )
         with pytest.raises(RuntimeError, match="invalid ZIP member count"):
-            run(failed_root)
+            run(b_root, "b")
     assert len(failed_calls) == 2
-    assert failed_budget.members == 1
-    assert not (failed_root / "output").exists()
-    assert not (failed_root / "evidence" / "monthly-estabelecimento-source-bag.json").exists()
-    assert (failed_root / "cache" / "2026-04" / "metrics" / "transform_metrics.json").is_file()
+    assert failed_budgets[0] is failed_budgets[1]
+    assert failed_budgets[0].members == 1
+    assert not (b_root / "output").exists()
+    assert not (b_root / "evidence" / "monthly-estabelecimento-source-bag.json").exists()
+    assert (month_cache / "metrics" / "transform_metrics.json").is_file()
+    assert list(month_cache.glob("extracted-b-*")) == []
+    assert legacy.read_bytes() == b"previous extraction"
     assert tree_sha(a_root) == a_frozen
-    failed_frozen = tree_sha(failed_root)
 
-    budget_b = _PilotBudget()
     calls_b = []
-    monkeypatch.setattr(
-        transform,
-        "extract_zip",
-        _witness_extract(partial(_extract_b, budget=budget_b), expected, calls_b),
-    )
-    run(tmp_path / "b")
+    budgets_b = []
+    monkeypatch.setattr(zip_admission, "extract_admitted_zip", witness_b(calls_b, budgets_b))
+    run(b_root, "b")
     assert sorted(calls_b) == sorted(frozen)
+    budget_b = budgets_b[0]
+    assert all(budget is budget_b for budget in budgets_b)
+    assert budget_b is not failed_budgets[0]
     assert budget_b.members == 37
     assert budget_b.expanded == sum(
         size for _, entries in expected.values() for _, size, _ in entries
     )
+    assert sorted(calls_a) == sorted(frozen)
     assert {p.name: _sha(p) for p in source.glob("*.zip")} == frozen
     assert tree_sha(a_root) == a_frozen
-    assert tree_sha(failed_root) == failed_frozen
+    assert list(month_cache.glob("extracted-b-*")) == []
+    assert legacy.read_bytes() == b"previous extraction"
 
     a, b = (tmp_path / arm / "output" for arm in ("a", "b"))
     files = sorted(p.relative_to(a) for p in a.rglob("*.parquet"))
