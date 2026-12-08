@@ -131,7 +131,9 @@ class IAMirrorFetcher:
             target_dir.mkdir(parents=True, exist_ok=True)
             rfile = RemoteFile(name=filename, url=url, kind=_kind_for_filename(filename))
             try:
-                result = download_mod.download_one(rfile, target_dir, client=client, require_zip=True)
+                result = download_mod.download_one(
+                    rfile, target_dir, client=client, require_zip=True
+                )
             except RuntimeError as exc:
                 log.warning("[%s] download failed: %s", self.name, exc)
                 return None
@@ -158,7 +160,9 @@ class UpstreamFetcher:
             target_dir.mkdir(parents=True, exist_ok=True)
             rfile = RemoteFile(name=filename, url=url, kind=_kind_for_filename(filename))
             try:
-                result = download_mod.download_one(rfile, target_dir, client=client, require_zip=True)
+                result = download_mod.download_one(
+                    rfile, target_dir, client=client, require_zip=True
+                )
             except RuntimeError as exc:
                 log.warning("[%s] download failed: %s", self.name, exc)
                 return None
