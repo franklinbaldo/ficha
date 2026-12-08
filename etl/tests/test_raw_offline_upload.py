@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
+import sys
 import sqlite3
 import zipfile
 from dataclasses import replace
@@ -382,3 +384,108 @@ def test_stale_generation_refused_without_overwrite(setup, monkeypatch, stale_co
     claim = authority.lookup_unknown(MONTH)
     require(claim is not None and claim.pin.name == first)
     require(authority.receipt_for_claim(claim) is None)
+
+
+@pytest.mark.parametrize("failure", ["open", "same-inode", "fifo", "kernel-emfile"])
+def test_last_staged_source_failure_precedes_reserve(setup, monkeypatch, failure):
+    """Retire the old late-egress witness without bypassing real admission."""
+    import errno
+
+    if failure == "fifo" and (os.name != "posix" or not hasattr(os, "mkfifo")):
+        pytest.skip("requires POSIX FIFO")
+    if failure == "kernel-emfile" and sys.platform != "linux":
+        pytest.skip("requires Linux RLIMIT_NOFILE")
+
+    path, sink, authority, bodies = setup
+    last = list(bodies)[-1]
+    stage = raw_preflight.stage_all
+    original_open = Path.open
+    native_open = os.open
+    opened = []
+    reservations = []
+
+    def forbid_reserve(*args, **kwargs):
+        reservations.append(True)
+        pytest.fail("reservation before all immutable bodies were admitted")
+
+    def staged_then_fault(*args, **kwargs):
+        staged = stage(*args, **kwargs)
+        target, size, digest = staged[last]
+        staged_paths = {entry[0] for entry in staged.values()}
+        if failure == "same-inode":
+            replacement = bodies[list(bodies)[-2]]
+            require(len(replacement) == size)
+            require(hashlib.sha256(replacement).hexdigest() != digest)
+            before = target.stat()
+            with original_open(target, "r+b") as writer:
+                writer.write(replacement)
+                writer.flush()
+            after = target.stat()
+            require((before.st_dev, before.st_ino) == (after.st_dev, after.st_ino))
+            require(target.read_bytes() == replacement)
+
+        if failure == "fifo":
+            target.unlink()
+            os.mkfifo(target)
+
+        def tracked_open(candidate, flags, *args, **kwargs):
+            if candidate in staged_paths:
+                opened.append(candidate.name)
+                if candidate == target:
+                    if failure == "open":
+                        raise OSError(errno.EMFILE, "injected late open failure")
+                    if failure == "fifo":
+                        import signal
+
+                        def deadline(*_):
+                            pytest.fail("FIFO open blocked")
+
+                        previous = signal.signal(signal.SIGALRM, deadline)
+                        try:
+                            signal.setitimer(signal.ITIMER_REAL, 5)
+                            return native_open(candidate, flags, *args, **kwargs)
+                        finally:
+                            signal.setitimer(signal.ITIMER_REAL, 0)
+                            signal.signal(signal.SIGALRM, previous)
+                    if failure == "kernel-emfile":
+                        import resource
+
+                        limit = resource.getrlimit(resource.RLIMIT_NOFILE)
+                        held = []
+                        try:
+                            cap = 128 if limit[0] == resource.RLIM_INFINITY else min(128, limit[0])
+                            resource.setrlimit(resource.RLIMIT_NOFILE, (cap, limit[1]))
+                            while True:
+                                try:
+                                    held.append(native_open(os.devnull, os.O_RDONLY))
+                                except OSError as exc:
+                                    require(exc.errno == errno.EMFILE)
+                                    break
+                            # Do not synthesize the target error; the kernel must refuse it.
+                            fd = native_open(candidate, flags, *args, **kwargs)
+                            os.close(fd)
+                            pytest.fail("target open succeeded despite FD exhaustion")
+                        finally:
+                            for fd in held:
+                                os.close(fd)
+                            resource.setrlimit(resource.RLIMIT_NOFILE, limit)
+            return native_open(candidate, flags, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", tracked_open)
+        return staged
+
+    monkeypatch.setattr(authority, "reserve", forbid_reserve)
+    monkeypatch.setattr(raw_preflight, "stage_all", staged_then_fault)
+    if failure in ("open", "kernel-emfile"):
+        with pytest.raises(OSError) as caught:
+            run(setup)
+        require(caught.value.errno == errno.EMFILE)
+    elif failure == "fifo":
+        with pytest.raises(AuthorityRefused, match="not a regular file"):
+            run(setup)
+    else:
+        with pytest.raises(AuthorityRefused, match="staged identity changed"):
+            run(setup)
+    require(opened == list(bodies))
+    require(not reservations and counts(path) == (0, 0, 0, 0))
+    require(sink._sequence == 0 and not sink._grants and not sink._objects)

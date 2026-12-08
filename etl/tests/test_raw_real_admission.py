@@ -154,6 +154,8 @@ def test_offline_effect_witnesses_under_optimized_python(tmp_path):
     offline = [
         "test_exact_aggregate_cap_and_preexisting_match",
         "test_last_redirect_before_reserve",
+        "test_last_staged_source_failure_precedes_reserve[open]",
+        "test_last_staged_source_failure_precedes_reserve[same-inode]",
         "test_ack_lost_after_apply_and_return_lost_after_commit",
         "test_error_before_second_apply_preserves_prefix",
         "test_immutable_parser_and_cumulative_budget[False]",
@@ -161,6 +163,10 @@ def test_offline_effect_witnesses_under_optimized_python(tmp_path):
         "test_stale_generation_refused_without_overwrite[one-stale]",
         "test_stale_generation_refused_without_overwrite[eighteen-stale]",
     ]
+    if os.name == "posix" and hasattr(os, "mkfifo"):
+        offline.append("test_last_staged_source_failure_precedes_reserve[fifo]")
+    if sys.platform == "linux":
+        offline.append("test_last_staged_source_failure_precedes_reserve[kernel-emfile]")
     _replay_exact(
         [("test_raw_qrf.py", node) for node in qrf]
         + [("test_raw_offline_upload.py", node) for node in offline],
