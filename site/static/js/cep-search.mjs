@@ -101,7 +101,8 @@ export function mountCepSearch({
         const canonical = String(row.cnpj ?? '');
         if (validNumericCnpj(canonical)) {
           const link = documentRef.createElement('a');
-          link.href = '/ficha/empresa/?cnpj=' + encodeURIComponent(canonical);
+          link.href = '/ficha/empresa/?cnpj=' + encodeURIComponent(canonical) +
+            '&competencia=' + encodeURIComponent(dataset.date);
           link.textContent = 'Abrir ficha';
           link.setAttribute('aria-label', 'Abrir ficha do CNPJ ' + canonical);
           detail.append(' · ', link);

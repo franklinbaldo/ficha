@@ -55,7 +55,7 @@ test('handler consulta somente arquivo de endereços e renderiza texto',async()=
   assert.deepEqual(events,['manifest',{url:file.url,size:file.size},'engine','attach','01234567','close']);
   assert.match(nodes['cep-estado'].textContent,/2026-07: 1 resultado/);
   assert.equal(nodes['cep-lista'].children[0].children[1].textContent,'<b>RUA A</b> · 01234567');
-  assert.equal(nodes['cep-lista'].children[0].children[1].children[1].href,'/ficha/empresa/?cnpj=33000167000101');
+  assert.equal(nodes['cep-lista'].children[0].children[1].children[1].href,'/ficha/empresa/?cnpj=33000167000101&competencia=2026-07');
 });
 
 test('falha Range não inicia WASM e não simula zero resultados',async()=>{
@@ -93,4 +93,18 @@ test('edição durante consulta impede resultado obsoleto',async()=>{
   assert.equal(nodes['cep-lista'].children.length,0);
   assert.match(nodes['cep-estado'].textContent,/CEP alterado/);
   assert.equal(events.at(-1),'close');
+});
+
+test('link preserva a competência consultada mesmo que current avance', async () => {
+  let date = '2026-06';
+  const h = harness({fetchDataset: async () => ({date, files:{enderecos:{
+    url:'https://example.org/addresses.parquet',size:123,sha256:'a'.repeat(64),
+  }}})});
+  await h.submit('01234567');
+  date = '2026-07';
+  const link = h.nodes['cep-lista'].children[0].children[1].children[1];
+  assert.equal(link.href,'/ficha/empresa/?cnpj=33000167000101&competencia=2026-06');
+  await h.submit('01234567');
+  assert.equal(h.nodes['cep-lista'].children[0].children[1].children[1].href,
+    '/ficha/empresa/?cnpj=33000167000101&competencia=2026-07');
 });
