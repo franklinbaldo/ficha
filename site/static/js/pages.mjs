@@ -183,8 +183,13 @@ export async function mountCompany(doc, {loadManifest = fetchManifest, lookup = 
     } finally { busy = false; selection.finish(); submit.removeAttribute('aria-disabled'); }
   }
   form.addEventListener('submit',lookupSubmit);
-  const initial = params().get('cnpj');
-  if (initial) { input.value = initial; await lookupSubmit(); }
+  const initial = params().getAll('cnpj');
+  if (initial.length > 1) {
+    input.value = '';
+    status(state,'CNPJ solicitado ambíguo. Informe um único CNPJ e pesquise novamente.',true);
+    return;
+  }
+  if (initial[0]) { input.value = initial[0]; await lookupSubmit(); }
 }
 
 export function renderArchiveSelection(doc, parent, manifest, date, filter='') {

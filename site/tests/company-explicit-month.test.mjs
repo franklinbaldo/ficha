@@ -79,3 +79,35 @@ test('Ficha conserva consulta automática para competência ausente ou explícit
     });
   }
 });
+
+test('Ficha não consulta CNPJ ambíguo em deep link de nenhum dos índices',async()=>{
+  for(const index of ['1.0','1.1']){
+    for(const duplicate of ['&cnpj=00000000000191','&%63npj='+cnpj,'&cnpj=']){
+      await withUrl('&indice='+index+'&competencia=2026-06'+duplicate,async()=>{
+        const {nodes,doc}=fixture(),calls=[];
+        const read=async(_m,date,id)=>{
+          calls.push([date,id,index]);
+          return {date,cnpj:id,state:'found',decoderProfile:index+'.0',
+            declaredWire:index+'.0',wireProvenance:'declared',data:{cnpj:id,razao_social:'Empresa teste'}};
+        };
+        const original=globalThis.location.href;
+        await mountCompany(doc,{loadManifest:async()=>manifest,loadV11:async()=>manifest,
+          lookup:index==='1.0'?read:()=>assert.fail('fallback legado'),
+          lookupV11:index==='1.1'?read:()=>assert.fail('fallback experimental')});
+        assert.deepEqual(calls,[]);
+        assert.equal(nodes['empresa-cnpj'].value,'');
+        assert.match(nodes['empresa-estado'].textContent,/CNPJ solicitado ambíguo/);
+        assert.equal(nodes['empresa-estado'].dataset.kind,'error');
+        assert.equal(globalThis.location.href,original);
+        nodes['empresa-cnpj'].value=cnpj;
+        nodes['empresa-cnpj'].listeners.get('input')();
+        await nodes['empresa-form'].listeners.get('submit')({preventDefault(){}});
+        assert.deepEqual(calls,[['2026-06',cnpj,index]]);
+        assert.deepEqual(globalThis.location.searchParams.getAll('cnpj'),[cnpj]);
+        assert.equal(globalThis.location.searchParams.get('indice'),index);
+        assert.equal(globalThis.location.searchParams.get('origem'),'teste');
+        assert.equal(globalThis.location.hash,'#secao');
+      });
+    }
+  }
+});
