@@ -9,6 +9,8 @@ The sink may retain previous cohorts; use a fresh domain for a memory budget.
 from __future__ import annotations
 
 import hashlib
+import os
+import stat
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -69,8 +71,18 @@ def run_offline_raw_upload(
             path, size, digest = staged[spec.name]
             if not 0 < size <= max_bytes:
                 raise AuthorityRefused("invalid staged size")
-            with path.open("rb") as handle:
-                body = handle.read(size + 1)
+            # On POSIX, opening a FIFO for reading can otherwise block before
+            # fstat. Inspect the actual descriptor, not a racy pathname stat.
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+            flags |= getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(path, flags)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise AuthorityRefused("staged source is not a regular file")
+                with os.fdopen(fd, "rb", closefd=False) as handle:
+                    body = handle.read(size + 1)
+            finally:
+                os.close(fd)
             if len(body) != size or hashlib.sha256(body).hexdigest() != digest:
                 raise AuthorityRefused("staged identity changed")
             # Recheck the exact immutable bytes, not the mutable staging path.
