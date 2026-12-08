@@ -18,6 +18,7 @@ from ficha_etl.monthly_sharded import (
     materialization_inputs_from_descriptor,
     wait_for_descriptor_remote,
 )
+from ficha_etl.shard_publish import ShardPublishError
 from ficha_etl.shard_remote import PUBLIC_COMPANIES_GEOMETRY, SHARD_INPUT_NAMES
 from ficha_etl.shard_transfer import PreparedShard, ShardTransferAction, ShardTransferResult
 
@@ -496,3 +497,113 @@ def test_finalize_rejects_wrong_profile_destination_before_inputs(
     args = argparse.Namespace(month="2026-06", manifest=str(tmp_path / name), opt_in_v11=opt_in)
     with pytest.raises(ValueError, match="finalize profile and manifest path disagree"):
         command_finalize(args)
+
+
+@pytest.mark.parametrize("case", ["authorized", "hold", "legacy-receipt", "legacy-profile"])
+def test_monthly_submit_explicit_v11(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    descriptor = _descriptor()
+    descriptor_path = tmp_path / "descriptor.json"
+    descriptor_path.write_text(json.dumps(descriptor), encoding="utf-8")
+    receipt = _valid_shard_receipt()
+    if case != "legacy-receipt":
+        receipt["name"] = "wire-1.1/" + receipt["name"]
+    receipt_path = tmp_path / "receipt-00.json"
+    artifact = tmp_path / "companies-00.zip"
+    data = b"versioned shard"
+    artifact.write_bytes(data)
+    receipt["size"] = len(data)
+    receipt["sha1"] = hashlib.sha1(data).hexdigest()
+    receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+    summary = tmp_path / "summary.json"
+    args = [
+        "submit-shard",
+        "--month",
+        "2026-06",
+        "--prefix",
+        "00",
+        "--descriptor",
+        str(descriptor_path),
+        "--receipt",
+        str(receipt_path),
+        "--shard-path",
+        str(artifact),
+        "--summary",
+        str(summary),
+    ]
+    if case != "legacy-profile":
+        args.append("--opt-in-v11")
+    calls: list[str] = []
+    monkeypatch.setattr(monthly, "COMPANIES_WIRE_VERSION", "1.1.0")
+    monkeypatch.setattr(monthly, "COMPANIES_SHARD_BY", "cnpj_base_prefix_or_base36_mod_100_v1")
+
+    def forbidden(*a: object, **kw: object) -> None:
+        pytest.fail("rejected submission reached remote transport")
+
+    monkeypatch.setattr(monthly, "fetch_item_metadata", forbidden)
+    monkeypatch.setattr(monthly, "fetch_remote_shard_meta", forbidden)
+    monkeypatch.setattr(monthly, "ShardPackSession", forbidden)
+    monkeypatch.setattr(monthly, "_shard_uploader", forbidden)
+    monkeypatch.setattr(monthly, "submit_prepared_shard", forbidden)
+    if case == "authorized":
+
+        def authorize(month: str, received: dict) -> None:
+            assert month == "2026-06"
+            assert received == descriptor
+            calls.append("custody")
+
+        def session(month: str, geometry: object) -> object:
+            assert calls == ["custody"]
+            assert month == "2026-06"
+            assert geometry is PUBLIC_COMPANIES_GEOMETRY
+            calls.append("session")
+            return sentinel
+
+        sentinel = object()
+
+        def uploader(month: str):
+            assert calls == ["custody", "session"]
+            assert month == "2026-06"
+            calls.append("uploader")
+            return forbidden
+
+        def submit(session: object, prepared: PreparedShard, **kwargs: object):
+            assert session is sentinel
+            assert kwargs["opt_in_v11"] is True
+            assert kwargs["pinned_inputs"] == materialization_inputs_from_descriptor(descriptor)
+            assert kwargs["upload"] is forbidden
+            assert prepared.name == "wire-1.1/companies-00.zip"
+            assert prepared.path.read_bytes() == data
+            assert prepared.size == len(data)
+            assert prepared.sha1 == receipt["sha1"]
+            assert prepared.materialization_id == receipt["materialization_id"]
+            calls.append("submit")
+            return ShardTransferResult(
+                prefix="00",
+                name=prepared.name,
+                action=ShardTransferAction.SUBMITTED,
+                materialization_id=prepared.materialization_id,
+                size=prepared.size,
+                sha1=prepared.sha1,
+            )
+
+        monkeypatch.setattr(monthly, "_require_raw_custody_authorization", authorize)
+        monkeypatch.setattr(monthly, "ShardPackSession", session)
+        monkeypatch.setattr(monthly, "_shard_uploader", uploader)
+        monkeypatch.setattr(monthly, "submit_prepared_shard", submit)
+        assert monthly.main(args) == 0
+        assert calls == ["custody", "session", "uploader", "submit"]
+        saved = json.loads(summary.read_text(encoding="utf-8"))
+        assert saved == {**receipt, "action": str(ShardTransferAction.SUBMITTED)}
+    else:
+        error, pattern = {
+            "hold": (ValueError, "raw custody v2 required"),
+            "legacy-receipt": (ValueError, "invalid receipt"),
+            "legacy-profile": (ShardPublishError, "refusing unversioned"),
+        }[case]
+        with pytest.raises(error, match=pattern):
+            monthly.main(args)
+        assert not summary.exists()
+    assert artifact.read_bytes() == data
+    assert json.loads(receipt_path.read_text(encoding="utf-8")) == receipt

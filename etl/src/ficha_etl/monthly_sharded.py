@@ -506,10 +506,9 @@ def command_prepare_shard(args: argparse.Namespace) -> None:
 def _require_safe_legacy_shard_upload() -> None:
     """Do not publish 1.1 wire under ZIP names discoverable by v1 decoders.
 
-    The monthly submit path still targets unversioned companies-NN.zip. An
-    updated manifest gate runs only *after* submit, too late to protect v1
-    consumers from a newly created 1.1 ZIP. Block before any remote access
-    until a separate, versioned artifact namespace is implemented.
+    The legacy submit path targets unversioned companies-NN.zip. An updated
+    manifest gate runs only *after* submit, too late to protect v1 consumers.
+    The versioned profile must be selected explicitly.
     """
     if COMPANIES_WIRE_VERSION != "1.0.0" or COMPANIES_SHARD_BY != "cnpj_base_prefix_2":
         raise ShardPublishError(
@@ -522,10 +521,17 @@ def _require_safe_legacy_shard_upload() -> None:
 def command_submit_shard(args: argparse.Namespace) -> None:
     month = _require_month(args.month)
     prefix = PUBLIC_COMPANIES_GEOMETRY.validate_prefix(args.prefix)
-    _require_safe_legacy_shard_upload()
+    opt_in_v11 = getattr(args, "opt_in_v11", False)
+    if opt_in_v11:
+        _require_opt_in_v11_profile()
+    else:
+        _require_safe_legacy_shard_upload()
     descriptor = _load_descriptor(Path(args.descriptor), month)
     pinned = materialization_inputs_from_descriptor(descriptor)
-    receipt = _load_receipt(Path(args.receipt), month, prefix)
+    receipt = _load_receipt(Path(args.receipt), month, prefix, opt_in_v11=opt_in_v11)
+    if opt_in_v11:
+        # Selecting the versioned namespace is not custody authorization.
+        _require_raw_custody_authorization(month, descriptor)
     shard_path = Path(args.shard_path)
     prepared = PreparedShard(
         prefix=prefix,
@@ -543,6 +549,7 @@ def command_submit_shard(args: argparse.Namespace) -> None:
         fetch_metadata=lambda: fetch_item_metadata(month),
         fetch_meta=lambda name: fetch_remote_shard_meta(month, name),
         upload=_shard_uploader(month),
+        **({"opt_in_v11": True} if opt_in_v11 else {}),
     )
     _write_json(
         Path(args.summary),
@@ -814,6 +821,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=command_prepare_shard)
 
     p = sub.add_parser("submit-shard")
+    p.add_argument("--opt-in-v11", action="store_true")
     p.add_argument("--month", required=True)
     p.add_argument("--prefix", required=True)
     p.add_argument("--descriptor", required=True)
