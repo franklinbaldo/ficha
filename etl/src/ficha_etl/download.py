@@ -15,6 +15,7 @@ import hashlib
 import logging
 import re
 import time
+import zipfile
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -51,6 +52,7 @@ def download_one(
     *,
     client: httpx.Client | None = None,
     max_attempts: int = 4,
+    require_zip: bool = False,
 ) -> DownloadResult:
     """Baixa um RemoteFile pra `target_dir`. Resume parciais. Retry exponencial."""
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -62,6 +64,9 @@ def download_one(
     client = client or httpx.Client(timeout=_HTTP_TIMEOUT, follow_redirects=True)
     try:
         result = _download_with_retry(file, partial, client, max_attempts)
+        if require_zip and not zipfile.is_zipfile(partial):
+            partial.unlink()
+            raise RuntimeError(f"{file.name}: downloaded body is not a ZIP")
         # Publish only after the transfer's status/range/size checks passed.
         # A previously published file survives a failed refresh.
         partial.replace(target)
@@ -113,9 +118,25 @@ def _download_with_retry(
     max_attempts: int,
 ) -> DownloadResult:
     last_exc: Exception | None = None
+    restarted = False
     for attempt in range(1, max_attempts + 1):
         try:
-            return _download_streaming(file, target, client)
+            try:
+                return _download_streaming(file, target, client)
+            except httpx.HTTPStatusError as exc:
+                if (
+                    restarted
+                    or exc.response.status_code != 416
+                    or not target.exists()
+                    or target.stat().st_size == 0
+                    or "range" not in exc.request.headers
+                ):
+                    raise
+                # The prefix may be complete or stale. Never promote it on 416.
+                # Retry once from scratch, within this attempt.
+                restarted = True
+                target.unlink()
+                return _download_streaming(file, target, client)
         except (httpx.HTTPError, OSError) as exc:
             last_exc = exc
             if attempt == max_attempts:
@@ -150,6 +171,8 @@ def _download_streaming(
 
     mode = "ab" if resumed else "wb"
     with client.stream("GET", file.url, headers=headers) as response:
+        if response.status_code == 200 and "content-range" in response.headers:
+            raise RuntimeError(f"{file.name}: unexpected Content-Range for HTTP 200")
         if resumed and response.status_code == 200:
             # Server ignored Range — start over.
             log.info("server ignored Range for %s; starting from scratch", file.name)
