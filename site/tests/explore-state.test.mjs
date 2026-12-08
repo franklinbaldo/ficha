@@ -71,24 +71,48 @@ test('Explorar recusa colisão de identidade em competência não selecionada po
     assertUnavailable(nodes,original);
   });
 });
-test('Explorar só publica fallback explícito e preserva zero, ausente e filtro local',async()=>{
-  await withPage('?competencia=2026-13&origem=teste',async({doc,nodes})=>{
-    let gets=0;await mountExplore(doc,{loadManifest:()=>fetchManifest({fetchImpl:async()=>{
-      gets++;return {status:200,json:async()=>fixture()};
-    }})});
-    assert.deepEqual(disabled(nodes),[false,false,false]);
-    assert.equal(nodes[0].value,'2026-06');
-    assert.equal(globalThis.location.searchParams.get('origem'),'teste');
-    assert.match(nodes[3].textContent,/solicitada indisponível/);
-    assert.match(nodes[6].textContent,/0 linhas/);
-    assert.match(nodes[6].textContent,/Não declarado/);
-    nodes[1].value='socios';nodes[1].emit('input');
-    assert.match(nodes[3].textContent,/solicitada indisponível/);
-    assert.doesNotMatch(nodes[4].textContent,/cnpjs/);
-    assert.equal(gets,1);
-    nodes[0].value='2026-07';nodes[0].emit('change');
-    assert.doesNotMatch(nodes[3].textContent,/solicitada indisponível/);
-  });
+test('Explorar preserva URL inválida ou ambígua e exige seleção explícita',async()=>{
+  for(const query of ['competencia=2026-13','competencia=','competencia=banana',
+    'competencia=2026-06&competencia=2026-07','competencia=2026-06&%63ompetencia=2026-06']){
+    await withPage('?'+query+'&origem=teste#secao',async({doc,nodes})=>{
+      const original=globalThis.location.href;
+      let gets=0;await mountExplore(doc,{loadManifest:()=>fetchManifest({fetchImpl:async()=>{
+        gets++;return {status:200,json:async()=>fixture()};
+      }})});
+      assert.deepEqual(disabled(nodes),[false,true,false]);
+      assert.equal(nodes[0].value,'');
+      assert.equal(nodes[3].dataset.kind,'error');
+      assert.match(nodes[3].textContent,/inválida ou ambígua/);
+      assert.equal(nodes[4].textContent,'');
+      assert.equal(globalThis.location.href,original);
+      // The series is catalogue-wide and remains usable independently.
+      assert.match(nodes[6].textContent,/0 linhas/);
+      assert.match(nodes[6].textContent,/Não declarado/);
+      nodes[1].emit('input');
+      assert.equal(nodes[4].textContent,'');
+      assert.equal(globalThis.location.href,original);
+      nodes[0].value='2026-06';nodes[0].emit('change');
+      assert.equal(nodes[1].disabled,false);
+      assert.equal(nodes[3].dataset.kind,'info');
+      assert.deepEqual(globalThis.location.searchParams.getAll('competencia'),['2026-06']);
+      assert.equal(globalThis.location.searchParams.get('origem'),'teste');
+      assert.equal(globalThis.location.hash,'#secao');
+      nodes[1].value='socios';nodes[1].emit('input');
+      assert.doesNotMatch(nodes[4].textContent,/cnpjs/);
+      assert.equal(gets,1);
+    });
+  }
+});
+test('Explorar respeita competência histórica válida e referência sem parâmetro',async()=>{
+  for(const [query,date] of [['?competencia=2026-07','2026-07'],['','2026-06']]){
+    await withPage(query,async({doc,nodes})=>{
+      await mountExplore(doc,{loadManifest:async()=>fixture()});
+      assert.deepEqual(disabled(nodes),[false,false,false]);
+      assert.equal(nodes[0].value,date);
+      assert.equal(nodes[3].dataset.kind,'info');
+      assert.match(nodes[4].textContent,new RegExp(date));
+    });
+  }
 });
 test('Explorar sem séries mantém catálogo e filtro disponíveis sem série artificial',async()=>{
   await withPage('',async({doc,nodes})=>{
