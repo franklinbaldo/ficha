@@ -253,6 +253,32 @@ def test_admission_mode_is_part_of_checkpoint_identity(tmp_path):
     assert "zip_admission_mode" not in fourth.manifest["code"]
 
 
+def test_b_checkpoint_rebuilds_when_admission_runtime_changes(tmp_path):
+    zip_path = tmp_path / "fixture.zip"
+    root = tmp_path / "run"
+    _write_zip(zip_path, [_row()])
+
+    first = canonical_history.run_historical_shadow(
+        "2026-04", 0, root, zip_override=zip_path, admission_mode="b"
+    )
+    runtime = first.manifest["code"]["zip_admission_runtime"]
+    assert runtime
+    stale = json.loads(first.manifest_path.read_text())
+    stale["code"]["zip_admission_runtime"] = "previous-runtime"
+    first.manifest_path.write_text(json.dumps(stale))
+
+    rebuilt = canonical_history.run_historical_shadow(
+        "2026-04", 0, root, zip_override=zip_path, admission_mode="b"
+    )
+    assert rebuilt.reused is False
+    assert rebuilt.manifest["code"]["zip_admission_runtime"] == runtime
+    assert rebuilt.manifest["source"]["zip"]["sha256"] == first.manifest["source"]["zip"]["sha256"]
+    reused = canonical_history.run_historical_shadow(
+        "2026-04", 0, root, zip_override=zip_path, admission_mode="b"
+    )
+    assert reused.reused is True
+
+
 def test_changed_override_invalidates_checkpoint(tmp_path):
     first_zip = tmp_path / "first.zip"
     second_zip = tmp_path / "second.zip"

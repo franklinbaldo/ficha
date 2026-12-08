@@ -309,6 +309,7 @@ def run_historical_shadow(
         code = {
             **code,
             "zip_admission_mode": "b",
+            "zip_admission_runtime": f"{sys.implementation.name}:{sys.version}:{sys.platform}",
             "zip_admission": _sha256(Path(zip_admission.__file__).resolve()),
             "raw_preflight": _sha256(Path(raw_preflight.__file__).resolve()),
         }
