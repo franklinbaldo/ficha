@@ -9,6 +9,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
+import httpx
+
+from . import raw_readback
 from .raw_cohort import RawCohort, RawPin
 
 
@@ -47,6 +50,42 @@ def observe_readback(
                 digest.update(chunk)
         if count != pin.size or digest.hexdigest() != pin.sha256:
             raise ValueError(f"readback differs from pin: {pin.name}")
+    _record_observation(observation, checkpoint)
+    return observation
+
+
+def observe_http_readback(
+    client: httpx.Client,
+    cohort: RawCohort,
+    descriptor_sha256: str,
+    checkpoint: Path,
+) -> ReadbackObservation:
+    """Compose the existing batch reader with a historical cohort checkpoint.
+
+    For offline integration tests, inject MockTransport. Do not wire this to
+    publication until independent source, intent and fence proofs exist.
+    No checkpoint can skip a read or grant publication authority.
+    """
+    if len(descriptor_sha256) != 64 or any(c not in "0123456789abcdef" for c in descriptor_sha256):
+        raise ValueError("invalid descriptor digest")
+    observation = ReadbackObservation(
+        cohort.month, cohort.run_id, cohort.identity, descriptor_sha256
+    )
+    pins = tuple(raw_readback.RawPin(p.name, p.size, p.sha256) for p in cohort.pins)
+    batch = raw_readback.readback_raw_batch(client, month=cohort.month, pins=pins)
+    expected = sorted((p.name, p.size, p.sha256) for p in pins)
+    observed = sorted((p.name, p.size, p.sha256) for p in batch.objects)
+    if (
+        batch.month != cohort.month
+        or observed != expected
+        or batch.total_size != sum(p.size for p in pins)
+    ):
+        raise ValueError("readback differs from cohort")
+    _record_observation(observation, checkpoint)
+    return observation
+
+
+def _record_observation(observation: ReadbackObservation, checkpoint: Path) -> None:
     insert_sql = "INSERT INTO raw_readback_observation VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING"
     db = sqlite3.connect(checkpoint)
     try:
@@ -68,4 +107,3 @@ def observe_readback(
             )
     finally:
         db.close()
-    return observation
