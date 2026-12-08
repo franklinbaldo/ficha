@@ -152,6 +152,35 @@ def _check_raw_central_zip64(archive: zipfile.ZipFile, entries: list[zipfile.Zip
             raise RuntimeError("raw preflight: ZIP64 central size mismatch")
 
 
+def _check_eocd_entry_counts(archive: zipfile.ZipFile, actual: int) -> None:
+    """Check per-archive counts at the end of the validated central entries."""
+    handle = archive.fp
+    if handle is None:
+        raise RuntimeError("raw preflight: unreadable ZIP EOCD")
+    position = handle.tell()
+    try:
+        signature = handle.read(4)
+        wide = signature == b"PK\x06\x06"
+        if wide:
+            body = handle.read(52)
+            if len(body) != 52:
+                raise RuntimeError("raw preflight: invalid ZIP EOCD")
+            if struct.unpack_from("<QQ", body, 20) != (actual, actual):
+                raise RuntimeError("raw preflight: EOCD entry count mismatch")
+            locator = handle.read(20)
+            if len(locator) != 20 or locator[:4] != b"PK\x06\x07":
+                raise RuntimeError("raw preflight: invalid ZIP EOCD")
+            signature = handle.read(4)
+        body = handle.read(18)
+        if signature != b"PK\x05\x06" or len(body) != 18:
+            raise RuntimeError("raw preflight: invalid ZIP EOCD")
+        allowed = (actual, 0xFFFF) if wide else (actual,)
+        if any(count not in allowed for count in struct.unpack_from("<HH", body, 4)):
+            raise RuntimeError("raw preflight: EOCD entry count mismatch")
+    finally:
+        handle.seek(position)
+
+
 def _check_member_exact(
     archive: zipfile.ZipFile,
     entry: zipfile.ZipInfo,
@@ -319,6 +348,7 @@ def _check_zip_members(
     }
     # Match raw central sentinel bits to the exact ZIP64 payload.
     _check_raw_central_zip64(archive, entries)
+    _check_eocd_entry_counts(archive, len(entries))
     for entry in entries:
         if entry.flag_bits & 1:
             raise RuntimeError("raw preflight: encrypted ZIP member")
