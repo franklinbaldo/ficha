@@ -55,6 +55,7 @@ from .shard_remote import (
 from .shard_transfer import (
     PreparedShard,
     ShardTransferAction,
+    plan_opt_in_v11_shard,
     prepare_one_shard,
     submit_prepared_shard,
     verify_all_shards,
@@ -339,9 +340,13 @@ def _write_prepare_receipt(path: Path, payload: object) -> None:
         stream.write(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
 
 
-def _load_receipt(path: Path, month: str, prefix: str) -> dict:
+def _load_receipt(
+    path: Path, month: str, prefix: str, *, opt_in_v11: bool = False
+) -> dict:
     payload = json.loads(path.read_text(encoding="utf-8"))
     expected_name = PUBLIC_COMPANIES_GEOMETRY.shard_name(prefix)
+    if opt_in_v11:
+        expected_name = f"wire-1.1/{expected_name}"
     if (
         not isinstance(payload, dict)
         or payload.get("month") != month
@@ -458,8 +463,19 @@ def command_wait_inputs(args: argparse.Namespace) -> None:
     )
 
 
+def _require_opt_in_v11_profile() -> None:
+    if (
+        COMPANIES_WIRE_VERSION != "1.1.0"
+        or COMPANIES_SHARD_BY != "cnpj_base_prefix_or_base36_mod_100_v1"
+    ):
+        raise ShardPublishError("opt-in monthly profile requires Protobuf 1.1")
+
+
 def command_prepare_shard(args: argparse.Namespace) -> None:
     month = _require_month(args.month)
+    opt_in_v11 = getattr(args, "opt_in_v11", False)
+    if opt_in_v11:
+        _require_opt_in_v11_profile()
     prefix = PUBLIC_COMPANIES_GEOMETRY.validate_prefix(args.prefix)
     descriptor = _load_descriptor(Path(args.descriptor), month)
     pinned = materialization_inputs_from_descriptor(descriptor)
@@ -480,6 +496,8 @@ def command_prepare_shard(args: argparse.Namespace) -> None:
             output_dir,
             pinned_inputs=pinned,
         )
+        if opt_in_v11:
+            prepared = plan_opt_in_v11_shard(session, prepared, pinned_inputs=pinned)
     _write_prepare_receipt(receipt, _receipt_payload(month, prepared))
     print(
         f"prepared {prepared.name}: size={prepared.size} sha1={prepared.sha1} "
@@ -543,11 +561,13 @@ def command_submit_shard(args: argparse.Namespace) -> None:
     print(f"{prefix}: {result.action} size={result.size} sha1={result.sha1}")
 
 
-def _load_all_receipts(receipts_dir: Path, month: str) -> dict[str, dict]:
+def _load_all_receipts(
+    receipts_dir: Path, month: str, *, opt_in_v11: bool = False
+) -> dict[str, dict]:
     receipts: dict[str, dict] = {}
     for prefix in PUBLIC_COMPANIES_GEOMETRY.prefixes():
         path = receipts_dir / f"receipt-{prefix}.json"
-        receipts[prefix] = _load_receipt(path, month, prefix)
+        receipts[prefix] = _load_receipt(path, month, prefix, opt_in_v11=opt_in_v11)
     extras = [p.name for p in receipts_dir.glob("receipt-*.json") if p.stem[8:] not in receipts]
     if extras:
         raise ValueError(f"unexpected shard receipts: {extras}")
@@ -617,6 +637,14 @@ def _require_distinct_finalize_outputs(
 
 def command_finalize(args: argparse.Namespace) -> None:
     month = _require_month(args.month)
+    opt_in_v11 = getattr(args, "opt_in_v11", False)
+    manifest_path = Path(args.manifest)
+    if opt_in_v11 != (manifest_path.name == "manifest-atomic-v1.1.json"):
+        raise ValueError("finalize profile and manifest path disagree")
+    if opt_in_v11:
+        _require_opt_in_v11_profile()
+        if manifest_path.is_symlink():
+            raise ValueError("opt-in manifest cannot be a symlink")
     source_receipt = getattr(args, "source_receipt", None)
     if not source_receipt:
         raise ValueError("finalize requires --source-receipt from the producer artifact")
@@ -641,7 +669,7 @@ def command_finalize(args: argparse.Namespace) -> None:
     )
     _require_raw_custody_authorization(month, descriptor)
     pinned = materialization_inputs_from_descriptor(descriptor)
-    receipts = _load_all_receipts(Path(args.receipts_dir), month)
+    receipts = _load_all_receipts(Path(args.receipts_dir), month, opt_in_v11=opt_in_v11)
 
     # Primeiro fixa que os outputs-base servidos pelo IA são exatamente os
     # bytes do descriptor produzido localmente.
@@ -661,6 +689,7 @@ def command_finalize(args: argparse.Namespace) -> None:
                 pinned_inputs=pinned,
                 fetch_metadata=lambda: fetch_item_metadata(month),
                 fetch_meta=lambda name: fetch_remote_shard_meta(month, name),
+                **({"opt_in_v11": True} if opt_in_v11 else {}),
             )
         except ShardPublishError as exc:
             if not _retryable_shard_error(exc) or attempt == args.attempts:
@@ -711,10 +740,11 @@ def command_finalize(args: argparse.Namespace) -> None:
         require_run_id=True,
     )
     _require_raw_custody_authorization(month, descriptor)
-    entry = finalize_sharded_snapshot_entry(descriptor, identities)
+    entry = finalize_sharded_snapshot_entry(
+        descriptor, identities, **({"namespace": "wire-1.1/"} if opt_in_v11 else {})
+    )
     snapshot_entry_path = Path(args.snapshot_entry)
     verification_path = Path(args.verification)
-    manifest_path = Path(args.manifest)
     # The manifest is the discovery commit point. Both local receipts must
     # exist before it changes; a failed receipt/manifest write rolls back
     # previous bytes instead of exposing an apparently finalized snapshot.
@@ -733,7 +763,10 @@ def command_finalize(args: argparse.Namespace) -> None:
                 "identity_source": "production-descriptor-and-pre-upload-shard-receipts",
             },
         )
-        update_manifest(manifest_path, entry)
+        if opt_in_v11:
+            update_manifest(manifest_path, entry, opt_in_v11=True)
+        else:
+            update_manifest(manifest_path, entry)
     except Exception:
         # Local compensation only. This is not a crash-safe transaction across
         # three files or a remote IA promotion.
@@ -774,6 +807,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=command_wait_inputs)
 
     p = sub.add_parser("prepare-shard")
+    p.add_argument("--opt-in-v11", action="store_true")
     p.add_argument("--month", required=True)
     p.add_argument("--prefix", required=True)
     p.add_argument("--descriptor", required=True)
@@ -791,6 +825,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=command_submit_shard)
 
     p = sub.add_parser("finalize")
+    p.add_argument("--opt-in-v11", action="store_true")
     p.add_argument("--month", required=True)
     p.add_argument("--source-receipt", required=True)
     p.add_argument("--descriptor", required=True)
