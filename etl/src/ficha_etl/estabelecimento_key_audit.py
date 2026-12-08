@@ -312,8 +312,9 @@ def _reusable_part_manifest(
     code: dict[str, str],
     allow_local_override: bool = False,
 ) -> dict[str, Any] | None:
+    raw_zip = canonical_history._raw_cache_dir(paths["raw_dir"], remote) / remote.name  # noqa: SLF001
     required = (
-        paths["raw_dir"] / remote.name,
+        raw_zip,
         paths["output"],
         paths["report"],
         paths["metrics"],
@@ -323,7 +324,7 @@ def _reusable_part_manifest(
         return None
     try:
         payload = canonical_history._load_json(paths["manifest"])  # noqa: SLF001
-        expected_zip = canonical_history._sha256(paths["raw_dir"] / remote.name)  # noqa: SLF001
+        expected_zip = canonical_history._sha256(raw_zip)  # noqa: SLF001
         expected_output = canonical_history._sha256(paths["output"])  # noqa: SLF001
         expected_report = canonical_history._sha256(paths["report"])  # noqa: SLF001
         expected_metrics = canonical_history._sha256(paths["metrics"])  # noqa: SLF001
@@ -373,7 +374,14 @@ def run_part_checkpoint(
             code=code,
             allow_local_override=zip_override is not None,
         )
-        if reusable is not None:
+        if reusable is not None and (
+            zip_override is None
+            or (
+                zip_override.is_file()
+                and canonical_history._sha256(zip_override)  # noqa: SLF001
+                == reusable["source"]["zip"]["sha256"]
+            )
+        ):
             return PartCheckpointResult(
                 root, paths["output"], paths["report"], paths["manifest"], True, reusable
             )

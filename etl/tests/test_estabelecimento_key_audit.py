@@ -258,6 +258,22 @@ def test_part_checkpoint_reuse(tmp_path, monkeypatch):
     assert second.manifest == manifest
 
 
+def test_different_override_invalidates_checkpoint(tmp_path):
+    first_zip = tmp_path / "first.zip"
+    second_zip = tmp_path / "second.zip"
+    root = tmp_path / "run"
+    _write_zip(first_zip, [_row()])
+    _write_zip(second_zip, [_row(), _row(cnpj_ordem="0002")])
+    first = key_audit.run_part_checkpoint("2026-04", 0, root, zip_override=first_zip)
+    second = key_audit.run_part_checkpoint("2026-04", 0, root, zip_override=second_zip)
+    assert not second.reused
+    assert second.manifest["source"]["zip"]["sha256"] != first.manifest["source"]["zip"]["sha256"]
+    assert json.loads(second.report_path.read_text())["rows_raw"] == 2
+
+    with pytest.raises(FileNotFoundError):
+        key_audit.run_part_checkpoint("2026-04", 0, root, zip_override=tmp_path / "missing.zip")
+
+
 def test_tampered_checkpoint_output_invalidates_resume(tmp_path, monkeypatch):
     zip_path = tmp_path / "fixture.zip"
     root = tmp_path / "run"
