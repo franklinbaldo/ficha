@@ -382,3 +382,58 @@ def test_stale_generation_refused_without_overwrite(setup, monkeypatch, stale_co
     claim = authority.lookup_unknown(MONTH)
     require(claim is not None and claim.pin.name == first)
     require(authority.receipt_for_claim(claim) is None)
+
+@pytest.mark.parametrize("failure", ["open", "same-inode"])
+def test_last_staged_source_failure_precedes_reserve(setup, monkeypatch, failure):
+    """Retire the old late-egress witness without bypassing real admission."""
+    import errno
+
+    path, sink, authority, bodies = setup
+    last = list(bodies)[-1]
+    stage = raw_preflight.stage_all
+    original_open = Path.open
+    opened = []
+    reservations = []
+
+    def forbid_reserve(*args, **kwargs):
+        reservations.append(True)
+        pytest.fail("reservation before all immutable bodies were admitted")
+
+    def staged_then_fault(*args, **kwargs):
+        staged = stage(*args, **kwargs)
+        target, size, digest = staged[last]
+        staged_paths = {entry[0] for entry in staged.values()}
+        if failure == "same-inode":
+            replacement = bodies[list(bodies)[-2]]
+            require(len(replacement) == size)
+            require(hashlib.sha256(replacement).hexdigest() != digest)
+            before = target.stat()
+            with original_open(target, "r+b") as writer:
+                writer.write(replacement)
+                writer.flush()
+            after = target.stat()
+            require((before.st_dev, before.st_ino) == (after.st_dev, after.st_ino))
+            require(target.read_bytes() == replacement)
+
+        def tracked_open(candidate, mode="r", *args, **kwargs):
+            if candidate in staged_paths and mode == "rb":
+                opened.append(candidate.name)
+                if candidate == target and failure == "open":
+                    raise OSError(errno.EMFILE, "injected late open failure")
+            return original_open(candidate, mode, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", tracked_open)
+        return staged
+
+    monkeypatch.setattr(authority, "reserve", forbid_reserve)
+    monkeypatch.setattr(raw_preflight, "stage_all", staged_then_fault)
+    if failure == "open":
+        with pytest.raises(OSError) as caught:
+            run(setup)
+        require(caught.value.errno == errno.EMFILE)
+    else:
+        with pytest.raises(AuthorityRefused, match="staged identity changed"):
+            run(setup)
+    require(opened == list(bodies))
+    require(not reservations and counts(path) == (0, 0, 0, 0))
+    require(sink._sequence == 0 and not sink._grants and not sink._objects)
