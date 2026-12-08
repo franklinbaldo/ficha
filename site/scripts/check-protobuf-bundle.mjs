@@ -8,7 +8,8 @@ import { decodeCompany } from '../dist/ficha/js/company-decoder.mjs';
 const original={
   cnpj_base:33000167,snapshot_yyyymm:202607,qtd_estabelecimentos:1,
   razao_social:'TESTE',estabelecimentos:[{cnpj_ordem:1,cnpj_dv:1,
-    uf:'RJ',municipio_codigo:7107,cnae_principal_codigo:6201501}],
+    uf:'RJ',municipio_codigo:7107,cnae_principal_codigo:6201501,
+    data_exclusao_mei:20260711}],
 };
 const bytes=ficha.v1.Company.encode(original).finish();
 const decoded=decodeCompany(bytes);
@@ -19,6 +20,7 @@ assert.equal(decoded.estabelecimentos.length,1);
 assert.equal(decoded.estabelecimentos[0].cnpj_ordem,1);
 assert.equal(decoded.estabelecimentos[0].cnpj_dv,1);
 assert.equal(decoded.estabelecimentos[0].municipio_codigo,7107);
+assert.equal(decoded.estabelecimentos[0].data_exclusao_mei,20260711);
 // Wire Protobuf3 does not carry absent scalar uint32 with implicit zero.
 // This is a common case for CNPJ check digits ending in 00/0.
 const omittedDv=decodeCompany(ficha.v1.Company.encode({
