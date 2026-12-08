@@ -21,6 +21,7 @@ import zipfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 
 import duckdb
 from rich.progress import Progress
@@ -29,6 +30,7 @@ from . import fetcher as fetcher_mod
 from . import metrics as metrics_mod
 from . import registry
 from .progress import make_progress
+from .raw_cohort import RawCohort
 from .sources import FileKind, canonical_inventory, is_valid_month
 
 log = logging.getLogger(__name__)
@@ -63,7 +65,7 @@ _EMPRESA_COLUMNS = registry.EMPRESA_COLUMNS
 _SIMPLES_COLUMNS = registry.SIMPLES_COLUMNS
 
 
-def extract_zip(zip_path: Path, dest_dir: Path) -> list[Path]:
+def extract_zip(zip_path: Path | BinaryIO, dest_dir: Path) -> list[Path]:
     """Extrai um ZIP em `dest_dir`. Devolve lista de paths dos arquivos extraídos."""
     dest_dir.mkdir(parents=True, exist_ok=True)
     paths: list[Path] = []
@@ -78,11 +80,12 @@ def extract_zip(zip_path: Path, dest_dir: Path) -> list[Path]:
 
 def extract_all(
     month: str,
-    chain: fetcher_mod.ChainedFetcher,
+    chain: fetcher_mod.ChainedFetcher | None,
     extract_dir: Path,
     *,
     progress: Progress | None = None,
     reject_empty_estabelecimentos: bool = False,
+    cohort: RawCohort | None = None,
 ) -> list[ExtractedFile]:
     """Resolve cada ZIP via chain, extrai pra `extract_dir/{kind}/{spec.name}/`.
 
@@ -104,10 +107,17 @@ def extract_all(
     # ── Download em paralelo ────────────────────────────────────────────────
     log.info("downloading %d ZIPs in parallel (4 workers)...", len(inventory))
     t_dl = time.monotonic()
-    zip_paths = chain.get_all_parallel(
-        [spec.name for spec in inventory],
-        workers=4,
-    )
+    zip_paths = {}
+    if cohort is not None:
+        if cohort.month != month or chain is not None:
+            raise ValueError("cohort requires matching month and no fetcher chain")
+    else:
+        if chain is None:
+            raise ValueError("extract requires a fetcher chain or raw cohort")
+        zip_paths = chain.get_all_parallel(
+            [spec.name for spec in inventory],
+            workers=4,
+        )
     log.info("all ZIPs downloaded in %.0fs", time.monotonic() - t_dl)
 
     # ── Extração sequencial (I/O local, rápido) ─────────────────────────────
@@ -121,13 +131,16 @@ def extract_all(
     try:
         for i, spec in enumerate(inventory, 1):
             t0 = time.monotonic()
-            zip_path = zip_paths[spec.name]
             # Give each canonical ZIP its own extraction root: different RFB
             # parts may contain a member with the same internal filename.
             # A shared kind directory would overwrite the earlier part before
             # DuckDB reads it, silently duplicating the later part instead.
             kind_dir = extract_dir / spec.kind / spec.name
-            extracted = extract_zip(zip_path, kind_dir)
+            if cohort is None:
+                extracted = extract_zip(zip_paths[spec.name], kind_dir)
+            else:
+                with cohort.open_verified(spec.name) as handle:
+                    extracted = extract_zip(handle, kind_dir)
             files = [p for p in extracted if p.is_file()]
             if not files:
                 raise RuntimeError(f"zip {spec.name!r} contained no files")
@@ -2081,6 +2094,7 @@ def transform_snapshot(
     verify_sample_size: int = 100,
     reject_empty_estabelecimentos: bool = False,
     progress: Progress | None = None,
+    cohort: RawCohort | None = None,
 ) -> None:
     """Orquestrador: resolve → extract → load → write outputs.
 
@@ -2095,7 +2109,11 @@ def transform_snapshot(
     if not is_valid_month(month):
         raise ValueError(f"month must be YYYY-MM, got {month!r}")
 
-    chain = chain or fetcher_mod.default_chain(month, cache_dir=cache_dir)
+    if cohort is not None:
+        if cohort.month != month or chain is not None:
+            raise ValueError("cohort requires matching month and no fetcher chain")
+    else:
+        chain = chain or fetcher_mod.default_chain(month, cache_dir=cache_dir)
     extract_dir = cache_dir / month / "extracted"
 
     # Fase 0 (RFC 0001 §16/19): baseline de observabilidade -- SEM mudança
@@ -2127,6 +2145,7 @@ def transform_snapshot(
                 extract_dir,
                 progress=progress,
                 reject_empty_estabelecimentos=reject_empty_estabelecimentos,
+                cohort=cohort,
             )
             _mh_extract.bytes_read = sum(
                 ef.csv_path.stat().st_size for ef in extracted if ef.csv_path.exists()
@@ -2249,7 +2268,7 @@ def transform_snapshot(
                 _freed_size,
                 _kept_size,
             )
-        if os.environ.get("FICHA_DROP_ZIPS_AFTER_LOAD") == "1":
+        if cohort is None and os.environ.get("FICHA_DROP_ZIPS_AFTER_LOAD") == "1":
             zips_dir = cache_dir / month
             zip_size_gb = 0.0
             for zp in zips_dir.glob("*.zip"):
