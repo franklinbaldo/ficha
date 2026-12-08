@@ -124,10 +124,7 @@ def test_staged_parent_with_dotdot(tmp_path, staged):
     other = tmp_path / "other"
     other.mkdir()
     alias = other / ".."
-    via_alias = {
-        name: (alias / name, size, digest)
-        for name, (_, size, digest) in staged.items()
-    }
+    via_alias = {name: (alias / name, size, digest) for name, (_, size, digest) in staged.items()}
     cohort = RawCohort.from_staged("2026-08", "run-a", alias, via_alias)
     assert cohort.root == tmp_path.resolve()
     assert len(cohort.pins) == 37
@@ -139,10 +136,7 @@ def test_staged_directory_alias(tmp_path, staged):
         alias.symlink_to(tmp_path, target_is_directory=True)
     except (OSError, NotImplementedError):
         pytest.skip("directory symlinks unavailable")
-    via_alias = {
-        name: (alias / name, size, digest)
-        for name, (_, size, digest) in staged.items()
-    }
+    via_alias = {name: (alias / name, size, digest) for name, (_, size, digest) in staged.items()}
     cohort = RawCohort.from_staged("2026-08", "run-a", alias, via_alias)
     assert cohort.root == tmp_path.resolve()
     assert len(cohort.pins) == 37
