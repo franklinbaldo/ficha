@@ -107,9 +107,7 @@ def worker(source: Path, root: Path, route: str, mode: str) -> None:
         code = result.manifest["code"]
         if (code.get("zip_admission_mode") == "b") != (mode == "b"):
             raise RuntimeError("historical admission fingerprint does not match arm")
-        evidence = {
-            key: result.manifest["source"][key]["sha256"] for key in ("zip", "csv")
-        }
+        evidence = {key: result.manifest["source"][key]["sha256"] for key in ("zip", "csv")}
     (root / "benchmark_result.json").write_text(
         json.dumps({"caller_seconds": time.monotonic() - started, "evidence": evidence})
     )
