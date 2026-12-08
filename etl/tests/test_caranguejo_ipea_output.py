@@ -87,4 +87,8 @@ def test_experiment_suite_is_collected(optimized):
     )
     assert result.returncode == 0, result.stderr
     assert "Ran 15 tests" in result.stderr
-    assert "test_lexical_without_region (test_lexical.TestAccounting.test_lexical_without_region) ... ok" in result.stderr
+    witness = (
+        "test_lexical_without_region "
+        "(test_lexical.TestAccounting.test_lexical_without_region) ... ok"
+    )
+    assert witness in result.stderr
