@@ -9,6 +9,7 @@ enquanto meses posteriores já existem.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 from collections.abc import Iterable
 from pathlib import Path
@@ -76,17 +77,70 @@ def next_publication_month(
     return None
 
 
+def _read_watermark(path: Path, *, opt_in_v11: bool) -> str:
+    # Import locally: legacy selection does not need the ETL manifest stack.
+    if opt_in_v11:
+        from .manifest import _require_opt_in_v11_entry
+
+    if path.is_symlink():
+        raise ValueError(f"manifest must not be a symlink: {path}")
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError(f"invalid manifest: {path}")
+    current = manifest.get("current")
+    snapshots = manifest.get("snapshots")
+    if not isinstance(current, str) or not is_valid_month(current):
+        raise ValueError(f"invalid current watermark: {path}")
+    if not isinstance(snapshots, list) or not snapshots:
+        raise ValueError(f"empty or invalid snapshots: {path}")
+    dates = set()
+    for entry in snapshots:
+        if not isinstance(entry, dict):
+            raise ValueError(f"invalid snapshot: {path}")
+        month = entry.get("date")
+        if not isinstance(month, str) or not is_valid_month(month) or month in dates:
+            raise ValueError(f"invalid or duplicate snapshot date: {path}")
+        if opt_in_v11:
+            _require_opt_in_v11_entry(entry)
+        dates.add(month)
+    if current != max(dates):
+        raise ValueError(f"current does not match newest snapshot: {path}")
+    return current
+
+
+def publication_watermark(manifest_dir: Path, *, opt_in_v11: bool) -> str:
+    """Use the selected profile; bootstrap 1.1 from legacy only if absent."""
+    if opt_in_v11:
+        path = manifest_dir / "manifest-atomic-v1.1.json"
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            return _read_watermark(path, opt_in_v11=True)
+    return _read_watermark(manifest_dir / "manifest.json", opt_in_v11=False)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--current", default="")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--current", default="")
+    source.add_argument("--manifest-dir", type=Path)
+    parser.add_argument("--opt-in-v11", action="store_true")
     parser.add_argument("--available-file", type=Path, required=True)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.opt_in_v11 and args.manifest_dir is None:
+        parser.error("--opt-in-v11 requires --manifest-dir")
+    current = args.current or None
+    if args.manifest_dir is not None:
+        current = publication_watermark(args.manifest_dir, opt_in_v11=args.opt_in_v11)
     months = parse_available_months(args.available_file.read_text(encoding="utf-8"))
-    target = next_publication_month(args.current or None, months)
+    target = next_publication_month(current, months)
     if target is not None:
         print(target)
     return 0
