@@ -364,7 +364,11 @@ def command_produce(args: argparse.Namespace) -> None:
     month = _require_month(args.month)
     # Reject an incompatible wire contract before the first remote write.
     # The strict local transform must also finish before any raw ZIP PUT.
-    if not args.skip_raw_upload:
+    if getattr(args, "opt_in_v11", False):
+        _require_opt_in_v11_profile()
+        if not args.skip_raw_upload:
+            raise ShardPublishError("opt-in produce requires --skip-raw-upload")
+    elif not args.skip_raw_upload:
         _require_safe_legacy_shard_upload()
     output_dir = Path(args.output_dir)
     cache_dir = Path(args.cache_dir)
@@ -793,6 +797,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("produce")
+    p.add_argument("--opt-in-v11", action="store_true")
     p.add_argument("--month", required=True)
     p.add_argument("--cache-dir", default=".cache")
     p.add_argument("--output-dir", required=True)

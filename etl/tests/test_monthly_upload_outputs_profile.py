@@ -95,4 +95,94 @@ def test_upload_outputs_profile_preserves_custody(
         assert seen == ["descriptor", "source"]
     else:
         assert monthly.main(argv) == 0
-        assert seen == ["descriptor", "source", "custody", "IA_ACCESS_KEY", "IA_SECRET_KEY", "submit"]
+        assert seen == [
+            "descriptor",
+            "source",
+            "custody",
+            "IA_ACCESS_KEY",
+            "IA_SECRET_KEY",
+            "submit",
+        ]
+
+
+@pytest.mark.parametrize(
+    ("wire", "mapping", "local", "error"),
+    [
+        ("1.1.0", "cnpj_base_prefix_or_base36_mod_100_v1", True, None),
+        ("1.1.0", "cnpj_base_prefix_or_base36_mod_100_v1", False, "skip-raw-upload"),
+        ("1.0.0", "cnpj_base_prefix_2", True, "requires Protobuf 1.1"),
+        ("1.1.0", "cnpj_base_prefix_2", True, "requires Protobuf 1.1"),
+    ],
+)
+def test_opt_in_produce_is_explicit_and_local_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wire: str,
+    mapping: str,
+    local: bool,
+    error: str | None,
+) -> None:
+    monkeypatch.setattr(monthly, "COMPANIES_WIRE_VERSION", wire)
+    monkeypatch.setattr(monthly, "COMPANIES_SHARD_BY", mapping)
+    seen = []
+    descriptor = {"source_attestation": {"raw_upload_status": "pending"}}
+    output_dir = tmp_path / "output"
+    descriptor_path = tmp_path / "descriptor.json"
+
+    def receipt(path, payload):
+        assert payload["status"] == "failed"
+        seen.append("receipt")
+
+    def transform(month, **kwargs):
+        assert month == "2026-06"
+        assert kwargs["output_dir"] == output_dir
+        seen.append("transform")
+
+    def gate(*args):
+        seen.append("gate")
+
+    def build(month, output):
+        assert (month, output) == ("2026-06", output_dir)
+        seen.append("build")
+        return descriptor
+
+    def bind(month, output, payload):
+        assert (month, output, payload) == ("2026-06", output_dir, descriptor)
+        seen.append("bind")
+
+    def write(path, payload):
+        assert path == descriptor_path
+        assert payload["source_attestation"]["raw_upload_status"] == "pending"
+        seen.append("write")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("opt-in produce must not request credentials or upload")
+
+    monkeypatch.setattr(monthly, "_write_receipt", receipt)
+    monkeypatch.setattr(monthly.transform, "transform_snapshot", transform)
+    monkeypatch.setattr(monthly, "run_monthly_gate", gate)
+    monkeypatch.setattr(monthly, "build_production_descriptor", build)
+    monkeypatch.setattr(monthly, "_bind_source_receipt", bind)
+    monkeypatch.setattr(monthly, "write_production_descriptor", write)
+    monkeypatch.setattr(monthly, "_require_secret", forbidden)
+    monkeypatch.setattr(monthly.upload, "stream_raw_zips_to_ia", forbidden)
+
+    argv = [
+        "produce",
+        "--opt-in-v11",
+        "--month",
+        "2026-06",
+        "--output-dir",
+        str(output_dir),
+        "--descriptor",
+        str(descriptor_path),
+    ]
+    if local:
+        argv.append("--skip-raw-upload")
+    if error is not None:
+        with pytest.raises(ShardPublishError, match=error):
+            monthly.main(argv)
+        assert seen == []
+    else:
+        assert monthly.main(argv) == 0
+        assert seen == ["receipt", "transform", "gate", "build", "bind", "write"]
