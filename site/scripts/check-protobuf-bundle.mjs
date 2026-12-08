@@ -111,3 +111,70 @@ const wrongProfile=transport(numeric,numericUrl);
 await assert.rejects(fetchCompanyByCnpj(manifest,date,'33000167000101',wrongProfile),/Camada Protobuf numérica/);
 assert.deepEqual(wrongProfile.calls,[]);
 console.log('G616 PB 1.1 finalizado: 3 positivos, 2 estados distintos, 4 negativos PASS');
+
+
+/** G617: two successive opt-in competencies with distinct wire and lookup
+ * bytes. Exercise selection, explicit historical read, and absence without
+ * fallback. Continuity of the producer watermark is a separate ETL contract. */
+const {loadCompanySelection} = await import('../dist/ficha/js/company-index-selection.mjs');
+const {fetchAtomicV11Index} = await import('../dist/ficha/js/atomic-v11-index.mjs');
+const september = '2026-09';
+const septemberLookupUrl = 'https://archive.org/download/ficha-2026-09/lookups.json';
+const septemberLookup = new TextEncoder().encode(JSON.stringify({
+  schema_version:'1.0.0', snapshot_date:september,
+  municipios:{'7107':'Município sintético setembro'},
+  cnaes:{'6201501':'Atividade sintética setembro'},
+}));
+const augustSnapshot = manifest.snapshots[0];
+const septemberSnapshot = {date:september,files:{
+  companies:{...augustSnapshot.files.companies,
+    shards:augustSnapshot.files.companies.shards.map(s=>({...s,
+      url:s.url.replace('ficha-2026-08','ficha-2026-09')}))},
+  lookups:{url:septemberLookupUrl,size:septemberLookup.length,
+    sha256:createHash('sha256').update(septemberLookup).digest('hex')},
+}};
+const twoMonths = {current:september,snapshots:[septemberSnapshot,augustSnapshot]};
+const septemberAlphaUrl = alphaUrl.replace('ficha-2026-08','ficha-2026-09');
+const septemberAlpha = {...alpha,snapshot_yyyymm:202609,razao_social:'ALFA SETEMBRO'};
+const multiCalls = [];
+const multiFetch = async url => {
+  multiCalls.push(url);
+  if (url === '/ficha/manifest-atomic-v1.1.json') return Response.json(twoMonths);
+  if (url === alphaUrl) return new Response(ficha.v1.Company.encode(alpha).finish());
+  if (url === septemberAlphaUrl) return new Response(ficha.v1.Company.encode(septemberAlpha).finish());
+  if (url === lookupUrl) return new Response(lookup);
+  if (url === septemberLookupUrl) return new Response(septemberLookup);
+  throw Error('GET inesperado: '+url);
+};
+const selectionOptions = {
+  loadLegacy:async ()=>{throw Error('fallback indevido ao índice legado');},
+  loadV11:()=>fetchAtomicV11Index({fetchImpl:multiFetch}),
+};
+for (const [query,expectedDate,expectedName,expectedUrl,expectedLookup] of [
+  ['indice=1.1',september,'Município sintético setembro',septemberAlphaUrl,septemberLookupUrl],
+  ['indice=1.1&competencia=2026-08',date,'Município sintético agosto',alphaUrl,lookupUrl],
+]) {
+  multiCalls.length = 0;
+  const selected = await loadCompanySelection(new URLSearchParams(query),selectionOptions);
+  assert.equal(selected.valid,true);
+  assert.equal(selected.index,'1.1');
+  assert.equal(selected.date,expectedDate);
+  assert.deepEqual(selected.dates,[september,date]);
+  // Use the real default lookup cache: a second competency must never reuse
+  // the first competency's dictionary despite identical RFB codes.
+  const result = await fetchCompanyV11ByCnpj(selected.manifest,selected.date,'CA000001A00183',
+    {fetchImpl:multiFetch});
+  assert.equal(result.state,'found');
+  assert.equal(result.date,expectedDate);
+  assert.equal(result.data.municipio_nome,expectedName);
+  assert.deepEqual(multiCalls,['/ficha/manifest-atomic-v1.1.json',expectedUrl,expectedLookup]);
+}
+multiCalls.length = 0;
+const missing = await loadCompanySelection(
+  new URLSearchParams('indice=1.1&competencia=2026-10'),selectionOptions);
+assert.equal(missing.valid,false);
+assert.equal(missing.date,'');
+await assert.rejects(async ()=>fetchCompanyV11ByCnpj(missing.manifest,'2026-10','CA000001A00183',
+  {fetchImpl:multiFetch}),/Competência 1.1 não publicada/);
+assert.deepEqual(multiCalls,['/ficha/manifest-atomic-v1.1.json']);
+console.log('G617 PB 1.1: duas competências consecutivas, seleção histórica e ausência sem fallback PASS');
