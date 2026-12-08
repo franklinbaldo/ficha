@@ -220,3 +220,47 @@ test('Fonte SSG fornece rótulo, contagem viva e limpeza acessíveis',()=>{
   assert.match(html,/<p id="acervo-contagem" role="status" aria-live="polite" aria-atomic="true"/);
   assert.match(html,/<div id="acervo-resultado" role="region" aria-label="Arquivos declarados no manifesto"><\/div>/);
 });
+
+test('Acervo não substitui competência explícita inválida ou duplicada',async()=>{
+  for(const query of ['competencia=2025-01','competencia=',
+    'competencia=banana','competencia=2026-06&competencia=2026-07',
+    'competencia=2026-06&%63ompetencia=2026-06']){
+    await withUrl(async()=>{
+      globalThis.location=new URL(globalThis.location.href+'&'+query+'#secao');
+      const original=globalThis.location.href;
+      let loads=0;
+      const doc=documentWith(ARCHIVE_IDS);
+      await mountArchive(doc,{loadManifest:async()=>{loads++;return manifest();}});
+      const select=doc.at('acervo-competencia'), filter=doc.at('acervo-filtro');
+      assert.equal(select.value,'');
+      assert.equal(select.disabled,false);
+      assert.equal(filter.disabled,true);
+      assert.equal(doc.at('acervo-limpar').disabled,true);
+      assert.equal(doc.at('acervo-estado').dataset.kind,'error');
+      assert.match(doc.at('acervo-estado').textContent,/inválida ou ambígua/);
+      assert.equal(descendants(doc.at('acervo-resultado')).filter(n=>n.tag==='details').length,0);
+      assert.equal(globalThis.location.href,original);
+      select.value='2026-06';
+      select.listeners.get('change')();
+      assert.equal(filter.disabled,false);
+      assert.equal(doc.at('acervo-estado').dataset.kind,'info');
+      assert.equal(doc.at('acervo-contagem').textContent,'1 de 1 arquivo exibido');
+      assert.deepEqual(globalThis.location.searchParams.getAll('competencia'),['2026-06']);
+      assert.equal(globalThis.location.searchParams.get('origem'),'teste');
+      assert.equal(globalThis.location.hash,'#secao');
+      assert.equal(loads,1);
+    });
+  }
+});
+
+test('Acervo respeita competência histórica explícita válida',async()=>{
+  await withUrl(async()=>{
+    globalThis.location.searchParams.set('competencia','2026-06');
+    const doc=documentWith(ARCHIVE_IDS);
+    await mountArchive(doc,{loadManifest:async()=>manifest()});
+    assert.equal(doc.at('acervo-competencia').value,'2026-06');
+    assert.equal(doc.at('acervo-contagem').textContent,'1 de 1 arquivo exibido');
+    assert.equal(doc.at('acervo-filtro').disabled,false);
+    assert.equal(doc.at('acervo-estado').dataset.kind,'info');
+  });
+});
