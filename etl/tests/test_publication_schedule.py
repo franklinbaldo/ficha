@@ -128,10 +128,9 @@ def test_profile_cli_refuses_corruption(
     index.write_text("{" if mutation == "invalid-json" else json.dumps(data), encoding="utf-8")
     available = tmp_path / "available.txt"
     available.write_text("2026-08 2026-09", encoding="utf-8")
+    args = ["--manifest-dir", str(tmp_path), "--opt-in-v11", "--available-file", str(available)]
     with pytest.raises(ValueError):
-        main(
-            ["--manifest-dir", str(tmp_path), "--opt-in-v11", "--available-file", str(available)]
-        )
+        main(args)
     assert capsys.readouterr().out == ""
 
 
