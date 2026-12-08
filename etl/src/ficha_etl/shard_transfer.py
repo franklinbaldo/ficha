@@ -77,8 +77,7 @@ def _require_opt_in_v11_session(session: ShardPackSession) -> None:
         or getattr(session, "shard_by", None) != "cnpj_base_prefix_or_base36_mod_100_v1"
     ):
         raise ShardPublishError(
-            "opt-in wire-1.1 requires Protobuf 1.1.0 "
-            "and cnpj_base_prefix_or_base36_mod_100_v1"
+            "opt-in wire-1.1 requires Protobuf 1.1.0 and cnpj_base_prefix_or_base36_mod_100_v1"
         )
 
 

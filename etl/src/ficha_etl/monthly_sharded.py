@@ -340,9 +340,7 @@ def _write_prepare_receipt(path: Path, payload: object) -> None:
         stream.write(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
 
 
-def _load_receipt(
-    path: Path, month: str, prefix: str, *, opt_in_v11: bool = False
-) -> dict:
+def _load_receipt(path: Path, month: str, prefix: str, *, opt_in_v11: bool = False) -> dict:
     payload = json.loads(path.read_text(encoding="utf-8"))
     expected_name = PUBLIC_COMPANIES_GEOMETRY.shard_name(prefix)
     if opt_in_v11:

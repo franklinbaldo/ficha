@@ -377,9 +377,18 @@ def test_opt_in_prepare_preserves_local_bytes(
     receipt = tmp_path / "receipt-00.json"
     args = monthly.build_parser().parse_args(
         [
-            "prepare-shard", "--opt-in-v11", "--month", "2026-06",
-            "--prefix", "00", "--descriptor", str(descriptor),
-            "--output-dir", str(output), "--receipt", str(receipt),
+            "prepare-shard",
+            "--opt-in-v11",
+            "--month",
+            "2026-06",
+            "--prefix",
+            "00",
+            "--descriptor",
+            str(descriptor),
+            "--output-dir",
+            str(output),
+            "--receipt",
+            str(receipt),
         ]
     )
     args.func(args)
@@ -416,9 +425,7 @@ def test_opt_in_finalize_preserves_legacy_and_checks_receipt_namespace(
         }
         if mixed_receipt and number == 99:
             receipt["name"] = f"companies-{prefix}.zip"
-        (receipts_dir / f"receipt-{prefix}.json").write_text(
-            json.dumps(receipt), encoding="utf-8"
-        )
+        (receipts_dir / f"receipt-{prefix}.json").write_text(json.dumps(receipt), encoding="utf-8")
         results.append(
             ShardTransferResult(
                 prefix=prefix,
