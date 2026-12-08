@@ -218,5 +218,6 @@ export async function fetchAtomicRecord(manifest, date, input, {
     data_opcao_simples:numericDate(est.data_opcao_simples),
     data_exclusao_simples:numericDate(est.data_exclusao_simples),
     data_opcao_mei:numericDate(est.data_opcao_mei),
+    data_exclusao_mei:numericDate(est.data_exclusao_mei),
   }};
 }

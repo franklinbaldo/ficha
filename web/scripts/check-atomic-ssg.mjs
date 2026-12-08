@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {chromium} from 'playwright';
+import {ficha} from '../src/generated/company.pb.js';
 
 const base = process.argv[2] || 'http://127.0.0.1:4321/ficha/';
 const out = process.argv[3] || '../accessibility-evidence';
@@ -72,6 +73,53 @@ try {
       results.push({name,cnpj,state:'found',requests:visited.length,status:'PASS'});
     } finally {await page.close();}
   }
+  // Synthetic wire, real built decoder and DOM: the exclusion date must survive
+  // both pages, while absent/false legacy MEI remains unknown. The real catalog
+  // and lookup checks still run; no synthetic data is published.
+  const mei = await browser.newPage({serviceWorkers:'block'});
+  try {
+    const members=[];
+    await mei.route('**/companies-33.zip/**', async route => {
+      const url=route.request().url();
+      const month=url.includes('/ficha-2026-06/') ? 202606 :
+        url.includes('/ficha-2026-07/') ? 202607 : null;
+      assert.ok(month,'competência inesperada no replay MEI');
+      members.push(month);
+      const wire=ficha.v1.Company.encode({
+        cnpj_base:33000167,snapshot_yyyymm:month,qtd_estabelecimentos:1,
+        razao_social:'REPLAY SINTÉTICO MEI',
+        estabelecimentos:[{cnpj_ordem:1,cnpj_dv:1,
+          ...(month===202607 ? {data_exclusao_mei:20260711,opcao_mei:false} : {})}],
+      }).finish();
+      await route.fulfill({status:200,body:Buffer.from(wire),
+        headers:{'access-control-allow-origin':'*','content-type':'application/octet-stream'}});
+    });
+    await mei.goto(base+'empresa/',{waitUntil:'domcontentloaded'});
+    await mei.locator('#empresa-competencia option[value="2026-07"]').waitFor({state:'attached'});
+    await mei.locator('#empresa-competencia').selectOption('2026-07');
+    await mei.locator('#empresa-cnpj').fill('33000167000101');
+    await mei.locator('#empresa-enviar').click();
+    await mei.locator('#empresa-estado').filter({hasText:/Consulta concluída/}).waitFor({timeout:MAX_MS});
+    const field=label=>mei.locator('#empresa-resultado .record-field').filter({
+      has:mei.getByText(label,{exact:true}),
+    }).locator('dd');
+    assert.equal(await field('Data da exclusão do MEI').textContent(),'2026-07-11');
+    assert.equal(await field('Opção pelo MEI').textContent(),'Não informado');
+    await mei.goto(base+'historia/',{waitUntil:'domcontentloaded'});
+    await mei.locator('#historia-inicio option[value="2026-06"]').waitFor({state:'attached'});
+    await mei.locator('#historia-cnpj').fill('33000167000101');
+    await mei.locator('#historia-inicio').selectOption('2026-06');
+    await mei.locator('#historia-fim').selectOption('2026-07');
+    await mei.locator('#historia-enviar').click();
+    await mei.locator('#historia-estado').filter({hasText:/Comparação concluída/}).waitFor({timeout:MAX_MS});
+    const row=mei.locator('#historia-resultado tbody tr').filter({
+      has:mei.getByRole('rowheader',{name:'Data da exclusão do MEI',exact:true}),
+    });
+    assert.deepEqual(await row.locator('td').allTextContents(),['Não informado','2026-07-11']);
+    assert.equal(await row.evaluate(el=>el.classList.contains('changed')),true);
+    assert.deepEqual(members,[202607,202606,202607]);
+    results.push({name:'MEI exclusão: wire sintético, ficha e História',status:'PASS'});
+  } finally {await mei.close();}
   // Negative DV must fail before *any* archival request.
   const page = await browser.newPage({serviceWorkers:'block'});
   try {
