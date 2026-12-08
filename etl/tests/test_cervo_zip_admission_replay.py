@@ -134,10 +134,6 @@ def _alias_selected():
 _ALIAS_SELECTED = _alias_selected()
 
 
-class _KnownRawSplitAcceptance(Exception):
-    """Only the exact known raw-route defect may be classified XFAIL."""
-
-
 def _cases():
     for (method, method_id), bit3 in product(_METHODS, (False, True)):
         framing = f"{method_id}-{'descriptor' if bit3 else 'no-descriptor'}"
@@ -150,12 +146,6 @@ def _cases():
                 False,
                 kind,
                 id=f"split-{kind}-{framing}",
-                marks=pytest.mark.xfail(
-                    _ALIAS_SELECTED,
-                    strict=True,
-                    raises=_KnownRawSplitAcceptance,
-                    reason="#477: raw accepts physically split name on alias-aware runtime",
-                ),
             )
         for central_zip64, pair in product((False, True), _PAIRS):
             profile = "central-zip64" if central_zip64 else "classic"
@@ -243,18 +233,9 @@ def test_frozen_unicode_corpus_routes(tmp_path, kind, method, bit3, central_zip6
         {"source.zip", "a", "b"} if b.exists() else {"source.zip", "a"}
     )
 
-    # Current raw route still conflates effective aliases and physical names.
-    # For split names the sole expected XFAIL is the precise known defect.
-    # No generic assertion or earlier A/B error is covered by that marker.
-    if kind == "split":
-        try:
-            raw_preflight._raw_zip_crc_and_budget(source, expanded=11, members=2)
-        except RuntimeError as exc:
-            assert "name mismatch" in str(exc) or "name disagreement" in str(exc)
-        else:
-            assert source.read_bytes() == raw
-            raise _KnownRawSplitAcceptance("raw accepted physically split central/local names")
-    elif effective != _NAME:
+    # Physical split names must be rejected on every supported runtime.
+    # Keep the existing effective-alias rejection policy until it is agreed.
+    if kind == "split" or effective != _NAME:
         with pytest.raises(RuntimeError, match="name mismatch|name disagreement"):
             raw_preflight._raw_zip_crc_and_budget(source, expanded=11, members=2)
     else:

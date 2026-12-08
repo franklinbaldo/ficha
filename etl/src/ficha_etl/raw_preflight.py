@@ -192,7 +192,13 @@ def _check_member_exact(
     if signature != 0x04034B50 or method != entry.compress_type or flags != entry.flag_bits:
         raise RuntimeError("raw preflight: ZIP local header mismatch")
     name = handle.read(name_len)
-    if name.decode("utf-8" if flags & 0x800 else "cp437") != entry.filename:
+    if len(name) != name_len:
+        raise RuntimeError("raw preflight: truncated ZIP local name")
+    physical_name = name.decode("utf-8" if flags & 0x800 else "cp437")
+    # orig_filename retains the decoded central header name before Unicode
+    # Path aliases or platform normalization. The effective name alone is
+    # not evidence of agreement between the two physical headers.
+    if physical_name != entry.orig_filename or physical_name != entry.filename:
         raise RuntimeError("raw preflight: ZIP member name mismatch")
     local_extra = handle.read(extra_len)
     if len(local_extra) != extra_len:
