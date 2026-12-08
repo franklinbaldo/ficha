@@ -68,7 +68,7 @@ class RawCohort:
         pins = []
         for name in names:
             path, size, digest = staged[name]
-            if path.absolute() != root / name:
+            if path.name != name or path.parent.resolve(strict=True) != root:
                 raise ValueError("staged path outside canonical cohort")
             pins.append(RawPin(name, size, digest))
         cohort = cls(month, run_id, root, tuple(pins))
