@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -14,6 +14,7 @@ import httpx
 
 from . import raw_readback
 from .raw_cohort import RawCohort, RawPin
+from .raw_cohort_transport import consume_pinned_cohort
 
 
 @dataclass(frozen=True)
@@ -99,6 +100,11 @@ def observe_descriptor_http_readback(
     run-owned staging and an isolated transport for offline tests.
     """
     raw = descriptor_path.read_bytes()
+    digest = _pending_descriptor_digest(cohort, raw)
+    return observe_http_readback(client, cohort, digest, checkpoint)
+
+
+def _pending_descriptor_digest(cohort: RawCohort, raw: bytes) -> str:
     descriptor = json.loads(raw)
     if not isinstance(descriptor, dict) or descriptor.get("date") != cohort.month:
         raise ValueError("descriptor does not match cohort month")
@@ -111,7 +117,29 @@ def observe_descriptor_http_readback(
         or source.get("raw_upload_status") != "pending"
     ):
         raise ValueError("descriptor lacks matching pending local cohort binding")
-    return observe_http_readback(client, cohort, hashlib.sha256(raw).hexdigest(), checkpoint)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def consume_and_observe_descriptor(
+    client: httpx.Client,
+    cohort: RawCohort,
+    descriptor_path: Path,
+    checkpoint: Path,
+    consume: Callable[[RawPin, Iterator[bytes]], None],
+) -> ReadbackObservation:
+    """Compose the returned producer pins and independent readback in-process.
+
+    Validate the existing pending binding before invoking the consumer. Record
+    an observation of the initial descriptor bytes, never publication authority.
+    The caller must own the staging and inject an authorized consumer/reader;
+    offline callers use synthetic transports. Prior effects are not rolled back.
+    """
+    raw = descriptor_path.read_bytes()
+    digest = _pending_descriptor_digest(cohort, raw)
+    consume_pinned_cohort(cohort, consume)
+    if descriptor_path.read_bytes() != raw:
+        raise ValueError("descriptor changed during pinned consumption")
+    return observe_http_readback(client, cohort, digest, checkpoint)
 
 
 def _record_observation(observation: ReadbackObservation, checkpoint: Path) -> None:

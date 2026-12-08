@@ -9,13 +9,14 @@ import pytest
 
 from ficha_etl import monthly_sharded as cli
 from ficha_etl.monthly_source_bag_gate import EXPECTED_PARTS, _write_receipt
-from ficha_etl.raw_cohort_readback import observe_descriptor_http_readback
-from ficha_etl.raw_cohort_transport import consume_pinned_cohort
+from ficha_etl.raw_cohort_readback import consume_and_observe_descriptor
 from ficha_etl.raw_readback import RawReadbackError
 
 
-@pytest.mark.parametrize("corrupt", [False, True])
-def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypatch, corrupt):
+@pytest.mark.parametrize(
+    "mode", ["success", "corrupt", "wrong-binding", "changed-descriptor", "partial"]
+)
+def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypatch, mode):
     monkeypatch.setenv("FICHA_SOURCE_RUN_ID", "test:run:7")
     root = tmp_path / "raw"
     out = tmp_path / "out"
@@ -73,13 +74,17 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         assert request.method == "GET"
         reads.append(name)
         body = mirror[name]
-        if corrupt and name == sorted(mirror)[-1]:
+        if mode == "corrupt" and name == sorted(mirror)[-1]:
             body = bytes([body[0] ^ 1]) + body[1:]
         return httpx.Response(200, stream=httpx.ByteStream(body))
 
     def consume(pin, chunks):
         assert pin.name not in mirror
+        if mode == "partial" and pin == transformed[0].pins[-1]:
+            return
         mirror[pin.name] = b"".join(chunks)
+        if mode == "changed-descriptor" and len(mirror) == 37:
+            descriptor.write_bytes(descriptor.read_bytes() + b"\n")
 
     monkeypatch.setattr(cli.upstream, "discover_token", lambda: "synthetic")
     monkeypatch.setattr(cli.raw_preflight, "stage_all", stage)
@@ -115,21 +120,43 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
     cohort = cli.command_produce(args)
     assert cohort is not None and cohort is transformed[0]
     assert acquired == ["2026-07"]
-    assert consume_pinned_cohort(cohort, consume) == sum(p.size for p in cohort.pins)
-    assert len(mirror) == 37
     raw = descriptor.read_bytes()
+    if mode == "wrong-binding":
+        payload = json.loads(raw)
+        payload["source_attestation"]["run_id"] = "wrong-run"
+        descriptor.write_text(json.dumps(payload))
     with httpx.Client(transport=httpx.MockTransport(handle), trust_env=False) as client:
-        if corrupt:
+        def observe():
+            return consume_and_observe_descriptor(client, cohort, descriptor, checkpoint, consume)
+
+        if mode == "corrupt":
             with pytest.raises(RawReadbackError, match="body differs"):
-                observe_descriptor_http_readback(client, cohort, descriptor, checkpoint)
-            assert not checkpoint.exists()
+                observe()
+        elif mode == "wrong-binding":
+            with pytest.raises(ValueError, match="matching pending"):
+                observe()
+        elif mode == "changed-descriptor":
+            with pytest.raises(ValueError, match="changed during"):
+                observe()
+        elif mode == "partial":
+            with pytest.raises(ValueError, match="did not receive pinned bytes"):
+                observe()
         else:
-            observed = observe_descriptor_http_readback(client, cohort, descriptor, checkpoint)
+            observed = observe()
             assert observed.cohort_sha256 == cohort.identity
             assert observed.descriptor_sha256 == hashlib.sha256(raw).hexdigest()
-            assert checkpoint.exists()
-    assert reads == sorted(mirror)
-    assert descriptor.read_bytes() == raw
+    assert checkpoint.exists() == (mode == "success")
+    if mode == "wrong-binding":
+        assert not mirror
+    elif mode == "partial":
+        assert len(mirror) == 36
+    else:
+        assert len(mirror) == 37
+    assert reads == (sorted(mirror) if mode in {"success", "corrupt"} else [])
+    if mode in {"success", "corrupt", "partial"}:
+        assert descriptor.read_bytes() == raw
+    elif mode == "changed-descriptor":
+        assert descriptor.read_bytes() == raw + b"\n"
     payload = json.loads(raw)
     assert payload["source_attestation"]["raw_upload_status"] == "pending"
     with pytest.raises(ValueError, match="raw source upload did not complete"):
