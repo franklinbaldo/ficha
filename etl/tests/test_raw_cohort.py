@@ -76,3 +76,47 @@ def test_real_extract_all_uses_pins(tmp_path, staged):
     }
     with pytest.raises(ValueError, match="matching month"):
         extract_all("2026-07", None, tmp_path / "other", cohort=cohort)
+
+
+@pytest.mark.parametrize("when", ["before_last", "after_last"])
+def test_transform_stops_before_load_on_late_cohort_mutation(
+    tmp_path, staged, monkeypatch, when
+):
+    from ficha_etl import transform
+
+    cohort = RawCohort.from_staged("2026-08", "run-a", tmp_path, staged)
+    last = cohort.pins[-1]
+    path = staged[last.name][0]
+    original = path.read_bytes()
+    mutated = bytes([original[0] ^ 1]) + original[1:]
+    real_extract = transform.extract_zip
+    extracted = []
+
+    def extract_and_mutate(handle, dest_dir):
+        result = real_extract(handle, dest_dir)
+        extracted.append(dest_dir.name)
+        if when == "after_last" and dest_dir.name == last.name:
+            path.write_bytes(mutated)
+        return result
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("must not fetch again or start DuckDB on rejected cohort")
+
+    monkeypatch.setattr(transform, "extract_zip", extract_and_mutate)
+    monkeypatch.setattr(transform.fetcher_mod, "default_chain", unexpected)
+    monkeypatch.setattr(transform.duckdb, "connect", unexpected)
+    if when == "before_last":
+        path.write_bytes(mutated)
+
+    output = tmp_path / "output"
+    with pytest.raises(ValueError, match="cohort digest changed"):
+        transform.transform_snapshot(
+            "2026-08",
+            cache_dir=tmp_path / "cache",
+            output_dir=output,
+            cohort=cohort,
+        )
+
+    expected = cohort.pins[:-1] if when == "before_last" else cohort.pins
+    assert extracted == [pin.name for pin in expected]
+    assert not output.exists()
