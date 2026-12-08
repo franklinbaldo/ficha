@@ -233,3 +233,46 @@ def test_legacy_writer_cannot_use_reserved_index(tmp_path: Path, exists: bool) -
     with pytest.raises(ValueError, match="reserved opt-in"):
         update_manifest(index, legacy)
     assert (index.read_bytes() if index.exists() else None) == before
+
+
+def test_historical_v11_replacement_keeps_other_month_byte_identities(tmp_path: Path) -> None:
+    legacy = tmp_path / "manifest.json"
+    legacy.write_bytes(b"legacy discovery stays unchanged\n")
+    index = tmp_path / "manifest-atomic-v1.1.json"
+
+    def entry(month: str, generation: int) -> dict:
+        descriptor = {
+            "date": month,
+            "files": {
+                "lookups": {
+                    "url": f"https://archive.org/download/ficha-{month}/lookups.json",
+                    "size": generation + 100,
+                    "sha256": f"{generation:064x}",
+                }
+            },
+        }
+        shards = [
+            CompanyShardIdentity(
+                shard=f"{number:02d}",
+                name=f"wire-1.1/companies-{number:02d}.zip",
+                size=generation + number + 100,
+                sha1=f"{generation * 100 + number:040x}",
+            )
+            for number in range(100)
+        ]
+        return finalize_sharded_snapshot_entry(descriptor, shards, namespace="wire-1.1/")
+
+    august = entry("2026-08", 1)
+    september = entry("2026-09", 2)
+    corrected_august = entry("2026-08", 3)
+    update_manifest(index, august, opt_in_v11=True)
+    update_manifest(index, september, opt_in_v11=True)
+    before = json.loads(index.read_text(encoding="utf-8"))
+    assert before == {"current": "2026-09", "snapshots": [september, august]}
+
+    # A historical correction must not copy the current month's receipt or lookup pin.
+    update_manifest(index, corrected_august, opt_in_v11=True)
+    after = json.loads(index.read_text(encoding="utf-8"))
+    assert after == {"current": "2026-09", "snapshots": [september, corrected_august]}
+    assert after["snapshots"][0] == before["snapshots"][0]
+    assert legacy.read_bytes() == b"legacy discovery stays unchanged\n"
