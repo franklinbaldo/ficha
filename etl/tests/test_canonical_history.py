@@ -279,3 +279,72 @@ def test_bad_override_does_not_reuse_or_poison_valid_cache(tmp_path, force, miss
         canonical_history.run_historical_shadow("2026-04", 0, root, zip_override=bad, force=force)
     assert cached.read_bytes() == valid.read_bytes()
     assert json.loads(first.manifest_path.read_text()) == first.manifest
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_same_root_different_months_use_distinct_raw_cache(tmp_path, force):
+    root = tmp_path / "run"
+    payloads = {
+        "2026-04": _zip_bytes([_row(nome_fantasia="April")]),
+        "2026-05": _zip_bytes([_row(nome_fantasia="May")]),
+    }
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        month = str(request.url).split("/ficha-")[1].split("/")[0]
+        seen.append((month, request.headers.get("range")))
+        payload = payloads[month]
+        return httpx.Response(200, content=payload, headers={"content-length": str(len(payload))})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        first = canonical_history.run_historical_shadow("2026-04", 0, root, client=client)
+        second = canonical_history.run_historical_shadow(
+            "2026-05", 0, root, force=force, client=client
+        )
+        same = canonical_history.run_historical_shadow("2026-05", 0, root, client=client)
+        back = canonical_history.run_historical_shadow("2026-04", 0, root, client=client)
+
+    assert seen == [("2026-04", None), ("2026-05", None)]
+    assert not second.reused
+    assert same.reused
+    assert not back.reused
+    assert second.manifest["source"]["acquisition"] == "downloaded"
+    assert back.manifest["source"]["acquisition"] == "local-cache"
+    for result, month in ((first, "2026-04"), (second, "2026-05"), (back, "2026-04")):
+        source = result.manifest["source"]
+        assert result.manifest["month"] == month
+        assert source["zip"]["sha256"] == hashlib.sha256(payloads[month]).hexdigest()
+        assert Path(source["zip"]["path"]).read_bytes() == payloads[month]
+        with zipfile.ZipFile(io.BytesIO(payloads[month])) as archive:
+            csv_bytes = archive.read(archive.namelist()[0])
+        assert source["csv"]["sha256"] == hashlib.sha256(csv_bytes).hexdigest()
+
+
+@pytest.mark.parametrize("name", ["Estabelecimentos0.zip", "Empresas0.zip", "Simples.zip"])
+def test_shared_raw_cache_does_not_resume_partial_from_another_url(tmp_path, name):
+    from ficha_etl.sources import RemoteFile
+
+    raw = tmp_path / "raw"
+    a = RemoteFile(name=name, url=f"https://example.test/2026-04/{name}", kind="test")
+    b = RemoteFile(name=name, url=f"https://example.test/2026-05/{name}", kind="test")
+    a_dir = canonical_history._raw_cache_dir(raw, a)  # noqa: SLF001
+    a_dir.mkdir(parents=True)
+    (a_dir / name).write_bytes(b"partial from April")
+    # A legacy flat ZIP cannot prove the source URL either.
+    (raw / name).write_bytes(_zip_bytes([_row(nome_fantasia="Legacy")]))
+    payload = _zip_bytes([_row(nome_fantasia="May")])
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((str(request.url), request.headers.get("range")))
+        return httpx.Response(200, content=payload, headers={"content-length": str(len(payload))})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        target, acquisition = canonical_history._ensure_zip(  # noqa: SLF001
+            b, raw, zip_override=None, client=client
+        )
+    assert seen == [(b.url, None)]
+    assert acquisition == "downloaded"
+    assert target.read_bytes() == payload
+    assert (a_dir / name).read_bytes() == b"partial from April"
+    assert target != raw / name

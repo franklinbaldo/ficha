@@ -147,6 +147,14 @@ def _copy_override(source: Path, target: Path) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def _raw_cache_dir(raw_dir: Path, remote: RemoteFile) -> Path:
+    """Bind complete and partial ZIPs to their requested source URL.
+
+    Legacy flat caches have no source identity and must not be reused.
+    """
+    return raw_dir / hashlib.sha256(remote.url.encode("utf-8")).hexdigest()
+
+
 def _ensure_zip(
     remote: RemoteFile,
     raw_dir: Path,
@@ -154,6 +162,7 @@ def _ensure_zip(
     zip_override: Path | None,
     client: httpx.Client | None,
 ) -> tuple[Path, str]:
+    raw_dir = _raw_cache_dir(raw_dir, remote)
     target = raw_dir / remote.name
     if zip_override is not None:
         _copy_override(zip_override, target)
@@ -208,7 +217,7 @@ def _reusable_manifest(
     code: dict[str, str],
 ) -> dict[str, Any] | None:
     required = (
-        paths["raw_dir"] / remote.name,
+        _raw_cache_dir(paths["raw_dir"], remote) / remote.name,
         paths["output"],
         paths["quality"],
         paths["metrics"],
@@ -220,7 +229,7 @@ def _reusable_manifest(
         payload = _load_json(paths["manifest"])
         quality = _load_json(paths["quality"])
         expected = {
-            "source_zip": _sha256(paths["raw_dir"] / remote.name),
+            "source_zip": _sha256(required[0]),
             "output": _sha256(paths["output"]),
             "quality": _sha256(paths["quality"]),
             "metrics": _sha256(paths["metrics"]),
