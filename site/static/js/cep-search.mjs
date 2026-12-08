@@ -64,12 +64,14 @@ export function mountCepSearch({
   const read = () => street ? planStreet({term:input.value,uf:filters[0].value,municipality:filters[1].value,mode:filters[2].value}) : normalizeCep(input.value);
   const signature = () => JSON.stringify([input.value,...filters.map(el=>el.value)]);
   const criterion = street ? 'logradouro' : 'CEP';
-  let active = false, version = 0;
+  let active = null, queued = null, version = 0;
   const setStatus = (message, kind = 'info') => {
     status.textContent = message; status.dataset.kind = kind;
   };
   const invalidate = () => {
     version++;
+    queued = null;
+    if (active) submit.removeAttribute('aria-disabled');
     list.replaceChildren();
     setStatus(street ? 'Filtros alterados. Pesquise novamente.' : 'CEP alterado. Pesquise novamente.');
   };
@@ -79,19 +81,31 @@ export function mountCepSearch({
   }
   async function onSubmit(event) {
     event.preventDefault();
-    if (active) return;
+    const request = version, initial = signature();
+    const same = job => job && job.request === request && job.initial === initial;
+    if (same(active) || same(queued)) return;
     list.replaceChildren();
     let plan;
-    try { plan = read(); } catch (error) { setStatus(error.message, 'error'); return; }
-    if (!plan) { setStatus('Informe um CEP de oito dígitos.', 'error'); return; }
+    try { plan = read(); } catch (error) { queued = null; setStatus(error.message, 'error'); return; }
+    if (!plan) { queued = null; setStatus('Informe um CEP de oito dígitos.', 'error'); return; }
+    const job = {request, initial, plan};
+    if (active) {
+      queued = job;
+      submit.setAttribute('aria-disabled', 'true');
+      setStatus('Nova consulta solicitada. Aguardando o encerramento da anterior…');
+      return;
+    }
     if (addressLocks.has(documentRef)) {
       setStatus('Outra consulta de endereços em andamento. Tente novamente após a conclusão.');
       return;
     }
-    const request = version, initial = signature();
+    return run(job);
+  }
+  async function run(job) {
+    const {request, initial, plan} = job;
     const current = () => request === version && signature() === initial;
     let engine;
-    active = true;
+    active = job;
     addressLocks.set(documentRef, true);
     submit.setAttribute('aria-disabled', 'true');
     setStatus('Preparando consulta de endereços…');
@@ -144,10 +158,19 @@ export function mountCepSearch({
       if (current()) setStatus('Consulta de '+criterion+' indisponível: ' +
         (error?.message || 'erro desconhecido') + '. Isso não comprova ausência cadastral.', 'error');
     } finally {
-      try { await engine?.db.terminate?.(); } catch { /* cleanup must not overwrite query outcome */ }
+      try {
+        if (engine?.dispose) await engine.dispose();
+        else await engine?.db.terminate?.();
+      } catch { /* cleanup must not overwrite query outcome */ }
       addressLocks.delete(documentRef);
-      active = false;
+      active = null;
       submit.removeAttribute('aria-disabled');
+      const next = queued;
+      queued = null;
+      if (next && next.request === version) {
+        if (next.initial === signature()) await run(next);
+        else invalidate();
+      }
     }
   }
   form.addEventListener('submit', onSubmit);
