@@ -43,6 +43,23 @@ layout: index
         <p id="cep-estado" role="status" aria-live="polite" class="interface-status"></p>
         <ul id="cep-lista" class="companies" aria-label="Resultados por CEP"></ul>
       </section>
+      <section aria-labelledby="logradouro-titulo">
+        <h2 id="logradouro-titulo">Buscar estabelecimentos por logradouro</h2>
+        <form id="logradouro-form" role="search" aria-labelledby="logradouro-titulo">
+          <label for="logradouro-termo">Logradouro</label>
+          <input id="logradouro-termo" type="search" maxlength="200" required placeholder="Av. São João">
+          <label for="logradouro-uf">UF (obrigatória)</label>
+          <input id="logradouro-uf" maxlength="2" required placeholder="SP">
+          <label for="logradouro-municipio">Município RFB (opcional, quatro dígitos)</label>
+          <input id="logradouro-municipio" inputmode="numeric" maxlength="4" placeholder="0012">
+          <label for="logradouro-modo">Modo de correspondência</label>
+          <select id="logradouro-modo"><option value="typed">Texto normalizado</option><option value="name">Nome sem confirmar tipo de via</option></select>
+          <button id="logradouro-enviar" type="submit">Buscar logradouro</button>
+          <p class="search-help">Consulta experimental por trecho do logradouro publicado. Pode exigir leitura remota extensa; registros antigos podem omitir o tipo de via.</p>
+        </form>
+        <p id="logradouro-estado" role="status" aria-live="polite" class="interface-status"></p>
+        <ul id="logradouro-lista" class="companies" aria-label="Resultados por logradouro"></ul>
+      </section>
       <div class="example-suggestions" role="group" aria-labelledby="exemplos-titulo">
         <p class="example-caption" id="exemplos-titulo">Experimente um CNPJ</p>
         <div class="example-pills" id="example-pills">

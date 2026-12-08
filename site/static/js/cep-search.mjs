@@ -1,4 +1,8 @@
 import { validNumericCnpj, planAtomicRecord } from './atomic-record.mjs';
+import { planStreet } from './street-plan.mjs';
+
+// Um único motor de endereços por documento, inclusive durante cleanup.
+const addressLocks = new WeakMap();
 
 // CEP exato, separado da rota CNPJ/nome; nenhuma leitura no import.
 export function normalizeCep(input) {
@@ -8,15 +12,14 @@ export function normalizeCep(input) {
 
 export async function queryByCep(db, cep) {
   if (normalizeCep(cep) !== cep) throw new Error('CEP inválido');
+  return queryAddresses(db, {sql: "SELECT cnpj, uf, municipio_codigo, logradouro_normalizado, numero, bairro, cep FROM enderecos WHERE cep = ? ORDER BY uf, municipio_codigo, logradouro_normalizado, numero, cnpj LIMIT 51", params: [cep]});
+}
+export async function queryAddresses(db, {sql, params}) {
   const conn = await db.connect();
   let stmt;
   try {
-    stmt = await conn.prepare(
-      "SELECT cnpj, uf, municipio_codigo, logradouro_normalizado, numero, bairro, cep " +
-      "FROM enderecos WHERE cep = ? " +
-      "ORDER BY uf, municipio_codigo, logradouro_normalizado, numero, cnpj LIMIT 51"
-    );
-    const result = await stmt.query(cep);
+    stmt = await conn.prepare(sql);
+    const result = await stmt.query(...params);
     return result.toArray().map(row => row.toJSON());
   } finally {
     try { if (stmt) await stmt.close(); } finally { await conn.close(); }
@@ -50,30 +53,46 @@ export function mountCepSearch({
   createEngine = async () => (await import('./duckdb-runtime.mjs')).createDuckDBEngine(),
   attach = attachAddresses,
   query = queryByCep,
+  street = false,
 } = {}) {
   const get = id => documentRef.getElementById(id);
-  const form = get('cep-form'), input = get('cep-termo'), submit = get('cep-enviar'),
-    status = get('cep-estado'), list = get('cep-lista');
-  if (![form,input,submit,status,list].every(Boolean)) throw new Error('Formulário CEP incompleto');
+  const prefix = street ? 'logradouro' : 'cep';
+  const form = get(prefix+'-form'), input = get(prefix+'-termo'), submit = get(prefix+'-enviar'),
+    status = get(prefix+'-estado'), list = get(prefix+'-lista');
+  const filters = street ? ['uf','municipio','modo'].map(id => get(prefix+'-'+id)) : [];
+  if (![form,input,submit,status,list,...filters].every(Boolean)) throw new Error('Formulário de endereço incompleto');
+  const read = () => street ? planStreet({term:input.value,uf:filters[0].value,municipality:filters[1].value,mode:filters[2].value}) : normalizeCep(input.value);
+  const signature = () => JSON.stringify([input.value,...filters.map(el=>el.value)]);
+  const criterion = street ? 'logradouro' : 'CEP';
   let active = false, version = 0;
   const setStatus = (message, kind = 'info') => {
     status.textContent = message; status.dataset.kind = kind;
   };
-  input.addEventListener('input', () => {
+  const invalidate = () => {
     version++;
     list.replaceChildren();
-    setStatus('CEP alterado. Pesquise novamente.');
-  });
+    setStatus(street ? 'Filtros alterados. Pesquise novamente.' : 'CEP alterado. Pesquise novamente.');
+  };
+  for (const el of [input,...filters]) {
+    el.addEventListener('input', invalidate);
+    if (el !== input) el.addEventListener('change', invalidate);
+  }
   async function onSubmit(event) {
     event.preventDefault();
     if (active) return;
     list.replaceChildren();
-    const cep = normalizeCep(input.value);
-    if (!cep) { setStatus('Informe um CEP de oito dígitos.', 'error'); return; }
-    const request = version;
-    const current = () => request === version && normalizeCep(input.value) === cep;
+    let plan;
+    try { plan = read(); } catch (error) { setStatus(error.message, 'error'); return; }
+    if (!plan) { setStatus('Informe um CEP de oito dígitos.', 'error'); return; }
+    if (addressLocks.has(documentRef)) {
+      setStatus('Outra consulta de endereços em andamento. Tente novamente após a conclusão.');
+      return;
+    }
+    const request = version, initial = signature();
+    const current = () => request === version && signature() === initial;
     let engine;
     active = true;
+    addressLocks.set(documentRef, true);
     submit.setAttribute('aria-disabled', 'true');
     setStatus('Preparando consulta de endereços…');
     try {
@@ -87,8 +106,8 @@ export function mountCepSearch({
       if (!current()) return;
       await attach(engine.db, file, engine.duckdb);
       if (!current()) return;
-      setStatus('Consultando endereços por CEP…');
-      const rows = await query(engine.db, cep);
+      setStatus('Consultando endereços por '+criterion+'…');
+      const rows = await query(engine.db, plan);
       if (!current()) return;
       for (const row of rows.slice(0, 50)) {
         const item = documentRef.createElement('li');
@@ -118,18 +137,23 @@ export function mountCepSearch({
         list.append(item);
       }
       setStatus('Competência ' + dataset.date + ': ' +
-        (rows.length === 0 ? 'nenhum resultado encontrado para este CEP.' :
+        (rows.length === 0 ? 'nenhum resultado encontrado para este '+criterion+'.' :
           rows.length > 50 ? 'primeiros 50 resultados; há outros registros.' :
-          rows.length + (rows.length === 1 ? ' resultado encontrado.' : ' resultados encontrados.')));
+          rows.length + (rows.length === 1 ? ' resultado encontrado.' : ' resultados encontrados.')) + (street ? ' '+plan.warning : ''));
     } catch (error) {
-      if (current()) setStatus('Consulta de CEP indisponível: ' +
+      if (current()) setStatus('Consulta de '+criterion+' indisponível: ' +
         (error?.message || 'erro desconhecido') + '. Isso não comprova ausência cadastral.', 'error');
     } finally {
       try { await engine?.db.terminate?.(); } catch { /* cleanup must not overwrite query outcome */ }
+      addressLocks.delete(documentRef);
       active = false;
       submit.removeAttribute('aria-disabled');
     }
   }
   form.addEventListener('submit', onSubmit);
   return {onSubmit};
+}
+
+export function mountStreetSearch(options = {}) {
+  return mountCepSearch({query:queryAddresses,...options,street:true});
 }

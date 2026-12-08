@@ -19,7 +19,12 @@ export async function checkCepPositive(browser, base, timeout) {
           await conn.query(`COPY (SELECT * FROM (VALUES
             ('33000167000101','RO','0001','RUA B','20','CENTRO','01234567'),
             ('33000167000101','RO','0001','RUA A','10','CENTRO','01234567'),
-            ('33000167000101','RO','0001','RUA EXCLUIDA','30','CENTRO','99999999')
+            ('33000167000101','RO','0001','RUA EXCLUIDA','30','CENTRO','99999999'),
+            ('33000167000101','SP','0012','AVENIDA SAO JOAO','10','CENTRO','99999999'),
+            ('33000167000101','SP','0012','RUA SAO JOAO','20','CENTRO','99999999'),
+            ('33000167000101','SP','0012','SAO JOAO','30','CENTRO','99999999'),
+            ('33000167000101','SP','0013','AVENIDA SAO JOAO','40','CENTRO','99999999'),
+            ('33000167000101','RO','0012','AVENIDA SAO JOAO','50','CENTRO','99999999')
           ) AS t(cnpj,uf,municipio_codigo,logradouro_normalizado,numero,bairro,cep))
           TO 'cep-fixture.parquet' (FORMAT PARQUET)`);
           return Array.from(await db.copyFileToBuffer('cep-fixture.parquet'));
@@ -101,8 +106,43 @@ export async function checkCepPositive(browser, base, timeout) {
       .waitFor({timeout});
     assert.match(await status.textContent(),/2026-07: nenhum resultado/);
     assert.equal(await rows.count(),0);
-    return {name:'CEP: Parquet sintético HTTP Range + DuckDB-WASM real',
-      status:'PASS',fixtureBytes:bytes.length,matchingRows:2,absentRows:0,requests:traffic};
+    await page.waitForFunction(()=>!document.querySelector('#cep-enviar').hasAttribute('aria-disabled'),null,{timeout});
+    const streetStatus=page.locator('#logradouro-estado');
+    const streetRows=page.locator('#logradouro-lista li');
+    const submitStreet=async ({term,uf='SP',city='0012',mode='typed',expected,warning})=>{
+      await page.locator('#logradouro-termo').fill(term);
+      await page.locator('#logradouro-uf').fill(uf);
+      await page.locator('#logradouro-municipio').fill(city);
+      await page.locator('#logradouro-modo').selectOption(mode);
+      await page.locator('#logradouro-enviar').click();
+      await streetStatus.filter({hasText:/Competência 2026-07:|Consulta de logradouro indisponível/}).waitFor({timeout});
+      assert.match(await streetStatus.textContent(),/Competência 2026-07:/);
+      assert.match(await streetStatus.textContent(),warning);
+      assert.equal(await streetRows.count(),expected.length);
+      for (let i=0;i<expected.length;i++) {
+        assert.ok((await streetRows.nth(i).textContent()).includes(expected[i]),expected[i]);
+        assert.equal(await streetRows.nth(i).locator('a').getAttribute('href'),
+          '/ficha/empresa/?cnpj=33000167000101&competencia=2026-07');
+      }
+      await page.waitForFunction(()=>!document.querySelector('#logradouro-enviar').hasAttribute('aria-disabled'),null,{timeout});
+    };
+    const typed=/tipo da via pode estar ausente/;
+    const name=/tipo de via não é confirmado/;
+    await submitStreet({term:'Av. São João',expected:['AVENIDA SAO JOAO · 10'],warning:typed});
+    await submitStreet({term:'Av. São João',mode:'name',expected:['AVENIDA SAO JOAO · 10','RUA SAO JOAO · 20','SAO JOAO · 30'],warning:name});
+    await submitStreet({term:'Av. São João',city:'',expected:['AVENIDA SAO JOAO · 10','AVENIDA SAO JOAO · 40'],warning:typed});
+    await submitStreet({term:'Av. São João',uf:'RO',expected:['AVENIDA SAO JOAO · 50'],warning:typed});
+    await submitStreet({term:'RUA INEXISTENTE',expected:[],warning:typed});
+    assert.match(await streetStatus.textContent(),/nenhum resultado encontrado/);
+    const beforeInvalid=traffic.length;
+    await page.locator('#logradouro-uf').fill('XX');
+    await page.locator('#logradouro-enviar').click();
+    await streetStatus.filter({hasText:/Informe uma UF válida/}).waitFor({timeout});
+    assert.equal(traffic.length,beforeInvalid,'invalid UF initiated Parquet I/O');
+    assert.equal(await streetRows.count(),0);
+    assert.ok(!requests.some(u=>u.includes('unused-fixture/')||u.includes('archive.org/download/')));
+    return {name:'CEP e logradouro: Parquet sintético HTTP Range + DuckDB-WASM real',
+      status:'PASS',fixtureBytes:bytes.length,matchingRows:2,absentRows:0,streetCases:6,requests:traffic};
   } finally {
     await page.close();
     if (server) {

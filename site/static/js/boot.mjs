@@ -11,5 +11,7 @@ mountSearch({
   openNumericFicha: url => globalThis.location.assign(url),
 });
 
-import { mountCepSearch } from './cep-search.mjs';
+import { mountCepSearch, mountStreetSearch } from './cep-search.mjs';
 mountCepSearch({documentRef: document});
+
+mountStreetSearch({documentRef: document});
