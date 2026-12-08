@@ -130,9 +130,7 @@ def test_transform_admission_mode_reaches_snapshot(monkeypatch, tmp_path, mode_a
         calls.append((month, kwargs))
 
     monkeypatch.setattr(cli.transform, "transform_snapshot", fake_snapshot)
-    code = cli.main(
-        ["transform", "--month", "2026-01", "--output", str(tmp_path), *mode_args]
-    )
+    code = cli.main(["transform", "--month", "2026-01", "--output", str(tmp_path), *mode_args])
     assert code == 0
     assert len(calls) == 1
     assert calls[0][0] == "2026-01"
