@@ -1,8 +1,9 @@
 // Exercise the *built* FICHA SSG route with actual public Protobuf and
-// snapshot lookups. No Parquet, writes, credentials or remote side effects.
+// snapshot lookups; CEP uses synthetic Parquet only. No remote writes or credentials.
 import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {chromium} from 'playwright';
+import {checkCepPositive} from './check-cep-positive.mjs';
 
 const base = process.argv[2] || 'http://127.0.0.1:4321/ficha/';
 const out = process.argv[3] || '../accessibility-evidence';
@@ -37,6 +38,50 @@ try {
     results.push({name:'Home CNPJ numérico → ficha Protobuf, zero Parquet/WASM',
       requests:requested.length, status:'PASS'});
   } finally {await homePage.close();}
+  // CEP: built DOM and real lazy transport boundary; no remote Parquet read.
+  const cepPage = await browser.newPage({serviceWorkers:'block'});
+  try {
+    const requested = [];
+    const rangeRequests = [];
+    let manifestGets = 0;
+    const syntheticFile = name => ({
+      url: new URL('cep-fixture/'+name+'.parquet',base).href,
+      size: 123, sha256: 'a'.repeat(64),
+    });
+    const files = Object.fromEntries(
+      ['cnpjs','raizes','socios','lookups','enderecos'].map(name=>[name,syntheticFile(name)]));
+    cepPage.on('request', r=>requested.push(r.url()));
+    await cepPage.route('**/ficha/manifest.json', route=>{
+      manifestGets++;
+      return route.fulfill({json:{current:'2026-07',snapshots:[{date:'2026-07',files}]}});
+    });
+    await cepPage.route('**/cep-fixture/*.parquet', route=>{
+      rangeRequests.push({url:route.request().url(),range:route.request().headers().range});
+      // A non-Range origin must never cause a WASM/full-file fallback.
+      return route.fulfill({status:200,body:'P'});
+    });
+    await cepPage.goto(base,{waitUntil:'domcontentloaded'});
+    const initialGets = manifestGets;
+    await cepPage.locator('#cep-termo').fill('01234%567');
+    await cepPage.locator('#cep-enviar').click();
+    await cepPage.locator('#cep-estado').filter({hasText:/oito dígitos/}).waitFor();
+    assert.equal(manifestGets,initialGets,'CEP inválido não pode consultar manifesto');
+    assert.equal(rangeRequests.length,0);
+    await cepPage.locator('#cep-termo').fill('01234-567');
+    await cepPage.locator('#cep-enviar').click();
+    await cepPage.locator('#cep-estado').filter({hasText:/não comprova ausência cadastral/})
+      .waitFor({timeout:MAX_MS});
+    assert.match(await cepPage.locator('#cep-estado').textContent(),/HTTP Range 206/);
+    assert.equal(manifestGets,initialGets+1);
+    assert.deepEqual(rangeRequests,[{url:files.enderecos.url,range:'bytes=0-0'}]);
+    assert.equal(await cepPage.locator('#cep-lista li').count(),0);
+    assert.equal(await cepPage.locator('#consulta-lista li').count(),0);
+    assert.equal((await cepPage.locator('#consulta-estado').textContent()).trim(),'');
+    assert.ok(!requested.some(url=>/duckdb-runtime\.mjs|\.wasm(?:[?#]|$)|archive\.org\/download\//i.test(url)),
+      'recusa Range não pode iniciar DuckDB ou acessar o acervo real');
+    results.push({name:'CEP: entrada inválida e recusa Range antes do WASM',rangeRequests:rangeRequests.length,status:'PASS'});
+  } finally {await cepPage.close();}
+  results.push(await checkCepPositive(browser, base, MAX_MS));
   for (const {cnpj,name,city} of cases) {
     const page = await browser.newPage({serviceWorkers:'block'});
     try {

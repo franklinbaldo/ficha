@@ -10,3 +10,6 @@ mountSearch({
   documentRef: document,
   openNumericFicha: url => globalThis.location.assign(url),
 });
+
+import { mountCepSearch } from './cep-search.mjs';
+mountCepSearch({documentRef: document});
