@@ -19,9 +19,9 @@ layout: product
   <nav aria-label="Índice da ficha"><a id="empresa-indice-legacy" href="/ficha/empresa/?indice=1.0">Catálogo principal (1.0)</a> · <a id="empresa-indice-v11" href="/ficha/empresa/?indice=1.1">Índice experimental (1.1)</a></nav>
   <p class="fineprint" id="empresa-indice-ativo">Identificando o índice solicitado…</p>
   <form id="empresa-form" class="query-form" role="search">
-    <div class="form-field"><label id="empresa-cnpj-label" for="empresa-cnpj">CNPJ completo numérico (14 dígitos)</label><input type="search" id="empresa-cnpj" name="cnpj" maxlength="24" inputmode="numeric" autocomplete="off" required placeholder="00.000.000/0001-00"></div>
-    <div class="form-field"><label for="empresa-competencia">Competência dos dados</label><select id="empresa-competencia" name="competencia" required></select></div>
-    <button class="button-primary" id="empresa-enviar" type="submit" aria-label="Abrir ficha">Abrir ficha</button>
+    <div class="form-field"><label id="empresa-cnpj-label" for="empresa-cnpj">CNPJ completo numérico (14 dígitos)</label><input type="search" id="empresa-cnpj" disabled name="cnpj" maxlength="24" inputmode="numeric" autocomplete="off" required placeholder="00.000.000/0001-00"></div>
+    <div class="form-field"><label for="empresa-competencia">Competência dos dados</label><select id="empresa-competencia" disabled name="competencia" required></select></div>
+    <button class="button-primary" id="empresa-enviar" disabled type="submit" aria-label="Abrir ficha">Abrir ficha</button>
   </form>
   <p class="fineprint" id="empresa-index-notice">O catálogo principal utiliza o perfil numérico. A História permanece restrita ao catálogo principal: a comparação alfanumérica ainda não está disponível.</p>
   <p class="interface-status" id="empresa-estado" role="status" aria-live="polite">Preparando o catálogo de competências…</p>

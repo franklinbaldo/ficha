@@ -182,5 +182,8 @@ jobs:
           if test -f web/public/manifest-atomic-v1.1.json; then
             curl -fsSL --retry 3 "$BASE/manifest-atomic-v1.1.json" -o manifest-v11-live.json
             cmp web/public/manifest-atomic-v1.1.json manifest-v11-live.json
+          else
+            status=$(curl -sSL --retry 3 -o manifest-v11-live.json -w '%{http_code}' "$BASE/manifest-atomic-v1.1.json")
+            test "$status" = 404
           fi
           node -e "const d=require('./manifest-live.json');if(!d.current||!d.snapshots?.some(s=>s.date===d.current))process.exit(1); console.log('Pages MVP + manifest OK: '+d.current)"

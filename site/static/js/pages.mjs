@@ -95,6 +95,7 @@ export async function mountCompany(doc, {loadManifest = fetchManifest, lookup = 
   const form = byId(doc,'empresa-form'), state = byId(doc,'empresa-estado');
   const output = byId(doc,'empresa-resultado'), submit = byId(doc,'empresa-enviar');
   if (![input,select,form,state,output,submit].every(Boolean)) return;
+  input.disabled = select.disabled = submit.disabled = true;
   let manifest, dates, index;
   const invalidDateMessage = 'Competência solicitada inválida ou ambígua. Selecione uma competência do catálogo.';
   try {
@@ -183,6 +184,7 @@ export async function mountCompany(doc, {loadManifest = fetchManifest, lookup = 
     } finally { busy = false; selection.finish(); submit.removeAttribute('aria-disabled'); }
   }
   form.addEventListener('submit',lookupSubmit);
+  input.disabled = select.disabled = submit.disabled = false;
   const initial = params().getAll('cnpj');
   if (initial.length > 1) {
     input.value = '';

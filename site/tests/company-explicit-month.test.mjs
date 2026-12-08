@@ -111,3 +111,34 @@ test('Ficha não consulta CNPJ ambíguo em deep link de nenhum dos índices',asy
     }
   }
 });
+
+test('Ficha mantém controles inertes até carregar o índice selecionado',async()=>{
+  for(const index of ['1.0','1.1']){
+    for(const fail of [false,true]){
+      await withUrl('&indice='+index,async()=>{
+        const {nodes,doc}=fixture(),calls=[];
+        let resolve,reject;
+        const pending=new Promise((yes,no)=>{resolve=yes;reject=no;});
+        const controls=['cnpj','competencia','enviar'].map(key=>nodes['empresa-'+key]);
+        const read=async(_m,date,id)=>{
+          calls.push([date,id]);
+          return {date,cnpj:id,state:'found',decoderProfile:index+'.0',
+            declaredWire:index+'.0',wireProvenance:'declared',data:{cnpj:id,razao_social:'Empresa teste'}};
+        };
+        const load=()=>pending;
+        const wrong=()=>assert.fail('fallback para outro índice');
+        const mounting=mountCompany(doc,{loadManifest:index==='1.0'?load:wrong,
+          loadV11:index==='1.1'?load:wrong,lookup:index==='1.0'?read:wrong,
+          lookupV11:index==='1.1'?read:wrong});
+        assert.ok(controls.every(node=>node.disabled===true));
+        assert.equal(nodes['empresa-form'].listeners.has('submit'),false);
+        assert.deepEqual(calls,[]);
+        if(fail) reject(new Error('catálogo indisponível')); else resolve(manifest);
+        await mounting;
+        assert.ok(controls.every(node=>node.disabled===fail));
+        assert.equal(nodes['empresa-form'].listeners.has('submit'),!fail);
+        assert.deepEqual(calls,fail?[]:[['2026-07',cnpj]]);
+      });
+    }
+  }
+});
