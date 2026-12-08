@@ -118,3 +118,66 @@ def test_transform_stops_before_load_on_late_cohort_mutation(tmp_path, staged, m
     expected = cohort.pins[:-1] if when == "before_last" else cohort.pins
     assert extracted == [pin.name for pin in expected]
     assert not output.exists()
+
+
+def test_staged_parent_with_dotdot(tmp_path, staged):
+    other = tmp_path / "other"
+    other.mkdir()
+    alias = other / ".."
+    via_alias = {
+        name: (alias / name, size, digest)
+        for name, (_, size, digest) in staged.items()
+    }
+    cohort = RawCohort.from_staged("2026-08", "run-a", alias, via_alias)
+    assert cohort.root == tmp_path.resolve()
+    assert len(cohort.pins) == 37
+
+
+def test_staged_directory_alias(tmp_path, staged):
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(tmp_path, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory symlinks unavailable")
+    via_alias = {
+        name: (alias / name, size, digest)
+        for name, (_, size, digest) in staged.items()
+    }
+    cohort = RawCohort.from_staged("2026-08", "run-a", alias, via_alias)
+    assert cohort.root == tmp_path.resolve()
+    assert len(cohort.pins) == 37
+
+
+def test_staged_rejects_external_identical_file(tmp_path, staged):
+    name = next(iter(staged))
+    path, size, digest = staged[name]
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    copied = outside / name
+    copied.write_bytes(path.read_bytes())
+    staged[name] = (copied, size, digest)
+    with pytest.raises(ValueError, match="outside canonical cohort"):
+        RawCohort.from_staged("2026-08", "run-a", tmp_path, staged)
+
+
+def test_staged_rejects_noncanonical_leaf(tmp_path, staged):
+    name = next(iter(staged))
+    path, size, digest = staged[name]
+    alias = tmp_path / "wrong-name.zip"
+    alias.write_bytes(path.read_bytes())
+    staged[name] = (alias, size, digest)
+    with pytest.raises(ValueError, match="outside canonical cohort"):
+        RawCohort.from_staged("2026-08", "run-a", tmp_path, staged)
+
+
+def test_staged_rejects_symlink_leaf(tmp_path, staged):
+    name = next(iter(staged))
+    path, _, _ = staged[name]
+    copied = tmp_path / "target.zip"
+    path.rename(copied)
+    try:
+        path.symlink_to(copied)
+    except (OSError, NotImplementedError):
+        pytest.skip("file symlinks unavailable")
+    with pytest.raises(ValueError, match="not a regular file"):
+        RawCohort.from_staged("2026-08", "run-a", tmp_path, staged)
