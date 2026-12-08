@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import zipfile
@@ -223,3 +224,58 @@ def test_sample_size_or_code_change_invalidates_resume(tmp_path, monkeypatch):
     )
     assert changed_code.reused is False
     assert calls == 2
+
+
+def test_admission_mode_is_part_of_checkpoint_identity(tmp_path):
+    zip_path = tmp_path / "fixture.zip"
+    root = tmp_path / "run"
+    _write_zip(zip_path, [_row()])
+    first = canonical_history.run_historical_shadow("2026-04", 0, root, zip_override=zip_path)
+    second = canonical_history.run_historical_shadow(
+        "2026-04", 0, root, zip_override=zip_path, admission_mode="b"
+    )
+    assert not second.reused
+    assert second.manifest["source"]["csv"]["sha256"] == first.manifest["source"]["csv"]["sha256"]
+    assert second.manifest["code"]["zip_admission_mode"] == "b"
+    assert len(second.manifest["code"]["zip_admission"]) == 64
+    assert len(second.manifest["code"]["raw_preflight"]) == 64
+    third = canonical_history.run_historical_shadow("2026-04", 0, root, admission_mode="b")
+    assert third.reused
+    fourth = canonical_history.run_historical_shadow("2026-04", 0, root)
+    assert not fourth.reused
+    assert "zip_admission_mode" not in fourth.manifest["code"]
+
+
+def test_changed_override_invalidates_checkpoint(tmp_path):
+    first_zip = tmp_path / "first.zip"
+    second_zip = tmp_path / "second.zip"
+    root = tmp_path / "run"
+    _write_zip(first_zip, [_row(nome_fantasia="First")])
+    _write_zip(second_zip, [_row(nome_fantasia="Second")])
+    first = canonical_history.run_historical_shadow("2026-04", 0, root, zip_override=first_zip)
+    second = canonical_history.run_historical_shadow("2026-04", 0, root, zip_override=second_zip)
+    assert not second.reused
+    expected_zip = hashlib.sha256(second_zip.read_bytes()).hexdigest()
+    assert second.manifest["source"]["zip"]["sha256"] == expected_zip
+    assert second.manifest["source"]["csv"]["sha256"] != first.manifest["source"]["csv"]["sha256"]
+    with zipfile.ZipFile(second_zip) as archive:
+        expected_csv = archive.read(archive.namelist()[0])
+    assert second.manifest["source"]["csv"]["sha256"] == hashlib.sha256(expected_csv).hexdigest()
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("missing", [False, True])
+def test_bad_override_does_not_reuse_or_poison_valid_cache(tmp_path, force, missing):
+    valid = tmp_path / "valid.zip"
+    bad = tmp_path / "bad.zip"
+    root = tmp_path / "run"
+    _write_zip(valid, [_row()])
+    first = canonical_history.run_historical_shadow("2026-04", 0, root, zip_override=valid)
+    cached = Path(first.manifest["source"]["zip"]["path"])
+    if not missing:
+        bad.write_bytes(b"not a ZIP")
+    error = FileNotFoundError if missing else RuntimeError
+    with pytest.raises(error):
+        canonical_history.run_historical_shadow("2026-04", 0, root, zip_override=bad, force=force)
+    assert cached.read_bytes() == valid.read_bytes()
+    assert json.loads(first.manifest_path.read_text()) == first.manifest

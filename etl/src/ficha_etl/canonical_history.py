@@ -22,7 +22,16 @@ from typing import Any
 
 import httpx
 
-from . import canonical_shadow, download, mirror, registry, sources, transform
+from . import (
+    canonical_shadow,
+    download,
+    mirror,
+    raw_preflight,
+    registry,
+    sources,
+    transform,
+    zip_admission,
+)
 from .sources import RemoteFile, is_valid_month
 
 _MANIFEST_FORMAT_VERSION = 1
@@ -131,6 +140,8 @@ def _copy_override(source: Path, target: Path) -> None:
         temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
         try:
             shutil.copy2(source, temporary)
+            if not zipfile.is_zipfile(temporary):
+                raise RuntimeError(f"local override is not a valid ZIP: {source}")
             os.replace(temporary, target)
         finally:
             temporary.unlink(missing_ok=True)
@@ -157,9 +168,13 @@ def _ensure_zip(
     return result.path, "range-resume" if result.resumed else "downloaded"
 
 
-def _extract_one(zip_path: Path, extract_dir: Path) -> Path:
+def _extract_one(zip_path: Path, extract_dir: Path, *, admission_mode: str = "a") -> Path:
     shutil.rmtree(extract_dir, ignore_errors=True)
-    files = [path for path in transform.extract_zip(zip_path, extract_dir) if path.is_file()]
+    if admission_mode == "b":
+        extracted = zip_admission.extract_admitted_zip(zip_path, extract_dir)
+    else:
+        extracted = transform.extract_zip(zip_path, extract_dir)
+    files = [path for path in extracted if path.is_file()]
     if len(files) != 1:
         raise RuntimeError(
             f"{zip_path.name}: expected exactly one extracted CSV, got {len(files)}: "
@@ -244,15 +259,25 @@ def run_historical_shadow(
     zip_override: Path | None = None,
     keep_extracted: bool = False,
     client: httpx.Client | None = None,
+    admission_mode: str = "a",
 ) -> HistoricalShadowResult:
     """Build or reuse one checksummed historical canonical shadow part."""
     remote = estabelecimento_remote(month, part)
+    if admission_mode not in ("a", "b"):
+        raise ValueError(f"unknown ZIP admission mode: {admission_mode!r}")
     if sample_size < 0:
         raise ValueError("sample_size must not be negative")
     root = root.resolve()
     root.mkdir(parents=True, exist_ok=True)
     paths = _paths(root, part)
     code = _code_fingerprints()
+    if admission_mode == "b":
+        code = {
+            **code,
+            "zip_admission_mode": "b",
+            "zip_admission": _sha256(Path(zip_admission.__file__).resolve()),
+            "raw_preflight": _sha256(Path(raw_preflight.__file__).resolve()),
+        }
 
     if not force:
         reusable = _reusable_manifest(
@@ -263,7 +288,13 @@ def run_historical_shadow(
             sample_size=sample_size,
             code=code,
         )
-        if reusable is not None:
+        if reusable is not None and (
+            zip_override is None
+            or (
+                zip_override.is_file()
+                and _sha256(zip_override) == reusable["source"]["zip"]["sha256"]
+            )
+        ):
             return HistoricalShadowResult(
                 root,
                 paths["output"],
@@ -285,7 +316,7 @@ def run_historical_shadow(
             zip_override=zip_override,
             client=client,
         )
-        csv_path = _extract_one(zip_path, paths["extract_dir"])
+        csv_path = _extract_one(zip_path, paths["extract_dir"], admission_mode=admission_mode)
         report = canonical_shadow.run_shadow_part(
             csv_path,
             paths["output"],
@@ -367,6 +398,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--zip", type=Path, help="Local ZIP override for smoke/offline runs")
     parser.add_argument("--keep-extracted", action="store_true")
+    parser.add_argument("--admission-mode", choices=("a", "b"), default="a")
     args = parser.parse_args(argv)
     try:
         result = run_historical_shadow(
@@ -377,6 +409,7 @@ def main(argv: list[str] | None = None) -> int:
             force=args.force,
             zip_override=args.zip,
             keep_extracted=args.keep_extracted,
+            admission_mode=args.admission_mode,
         )
     except (
         canonical_shadow.CanonicalValidationError,
