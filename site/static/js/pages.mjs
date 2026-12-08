@@ -149,7 +149,14 @@ export async function mountCompany(doc, {loadManifest = fetchManifest, lookup = 
 export function renderArchiveSelection(doc, parent, manifest, date, filter='') {
   const {selected,entries,totals}=archiveView(manifest,date);
   const term=filter.trim().toLocaleLowerCase('pt-BR');
-  const shown=entries.filter(file=>file.key.toLocaleLowerCase('pt-BR').includes(term));
+  const shown=entries.filter(file=>{
+    if(file.key.toLocaleLowerCase('pt-BR').includes(term)) return true;
+    if(!file.url) return false;
+    const encoded=new URL(file.url).pathname.split('/').at(-1);
+    let name=encoded;
+    try { name=decodeURIComponent(encoded); } catch { /* Keep malformed escapes literal. */ }
+    return name.toLocaleLowerCase('pt-BR').includes(term);
+  });
   parent.replaceChildren();
   add(doc,parent,'h2',competenceLabel(selected.date)+' · '+selected.date,'section-title');
   const summary=add(doc,parent,'div','','stat-strip');
