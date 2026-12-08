@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -72,7 +73,7 @@ class LocalCacheFetcher:
 
     def get(self, filename: str) -> Path | None:
         path = self.cache_dir / self.month / filename
-        if path.exists() and path.stat().st_size > 0:
+        if path.is_file() and zipfile.is_zipfile(path):
             log.info("[%s] hit: %s", self.name, path)
             return path
         return None

@@ -11,6 +11,7 @@ Não extrai os ZIPs — extração é responsabilidade do `transform.py`.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import time
@@ -38,6 +39,12 @@ class DownloadResult:
     resumed: bool
 
 
+def _partial_path(file: RemoteFile, target: Path) -> Path:
+    """Keep incomplete transfers out of the cache and separate source URLs."""
+    origin = hashlib.sha256(file.url.encode("utf-8")).hexdigest()
+    return target.parent / ".partial" / origin / target.name
+
+
 def download_one(
     file: RemoteFile,
     target_dir: Path,
@@ -48,11 +55,17 @@ def download_one(
     """Baixa um RemoteFile pra `target_dir`. Resume parciais. Retry exponencial."""
     target_dir.mkdir(parents=True, exist_ok=True)
     target = target_dir / file.name
+    partial = _partial_path(file, target)
+    partial.parent.mkdir(parents=True, exist_ok=True)
 
     own_client = client is None
     client = client or httpx.Client(timeout=_HTTP_TIMEOUT, follow_redirects=True)
     try:
-        return _download_with_retry(file, target, client, max_attempts)
+        result = _download_with_retry(file, partial, client, max_attempts)
+        # Publish only after the transfer's status/range/size checks passed.
+        # A previously published file survives a failed refresh.
+        partial.replace(target)
+        return DownloadResult(file, target, result.size_bytes, result.resumed)
     finally:
         if own_client:
             client.close()

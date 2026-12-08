@@ -1,3 +1,5 @@
+import zipfile
+
 import httpx
 import pytest
 
@@ -27,7 +29,8 @@ def test_local_cache_hit(tmp_path):
     month_dir = tmp_path / "2026-04"
     month_dir.mkdir()
     f = month_dir / "Empresas0.zip"
-    f.write_bytes(b"data")
+    with zipfile.ZipFile(f, "w") as archive:
+        archive.writestr("data.csv", "data")
     fc = fetcher.LocalCacheFetcher(cache_dir=tmp_path, month="2026-04")
     assert fc.get("Empresas0.zip") == f
 
@@ -41,6 +44,17 @@ def test_local_cache_miss_when_zero_size(tmp_path):
     month_dir = tmp_path / "2026-04"
     month_dir.mkdir()
     (month_dir / "Empresas0.zip").touch()  # zero bytes
+    fc = fetcher.LocalCacheFetcher(cache_dir=tmp_path, month="2026-04")
+    assert fc.get("Empresas0.zip") is None
+
+
+def test_local_cache_miss_on_legacy_partial(tmp_path):
+    month_dir = tmp_path / "2026-04"
+    month_dir.mkdir()
+    target = month_dir / "Empresas0.zip"
+    with zipfile.ZipFile(target, "w") as archive:
+        archive.writestr("data.csv", "data")
+    target.write_bytes(target.read_bytes()[:20])
     fc = fetcher.LocalCacheFetcher(cache_dir=tmp_path, month="2026-04")
     assert fc.get("Empresas0.zip") is None
 
