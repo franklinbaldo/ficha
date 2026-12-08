@@ -25,7 +25,7 @@ from typing import BinaryIO
 
 import internetarchive as ia
 
-from . import transform, upload
+from . import raw_preflight, transform, upload, upstream
 from .monthly_raw_custody_authorization import _require_raw_custody_authorization
 from .monthly_source_bag_gate import _write_receipt
 from .monthly_source_authorization import (
@@ -62,7 +62,7 @@ from .shard_transfer import (
     verify_all_shards,
 )
 from .sharded_pack import ShardPackSession
-from .sources import is_valid_month
+from .sources import canonical_inventory, is_valid_month
 
 _STANDARD_FILE_NAMES = {
     "cnpjs": "cnpjs.parquet",
@@ -382,6 +382,23 @@ def command_produce(args: argparse.Namespace, *, cohort: RawCohort | None = None
             "parts": [],
         },
     )
+
+    cohort_dir = getattr(args, "raw_cohort_dir", None)
+    if cohort_dir is not None:
+        if cohort is not None or not args.skip_raw_upload:
+            raise ValueError("raw cohort directory requires skip_raw_upload and no prepared cohort")
+        run_id = _expected_source_run_id()
+        if run_id is None or not run_id.strip():
+            raise ValueError("raw cohort directory requires explicit execution identity")
+        # The failed receipt above must precede token discovery and all staging.
+        # A new directory isolates both the ZIPs and the transform scratch.
+        root = Path(cohort_dir).resolve()
+        root.mkdir(mode=0o700)
+        cache_dir = root / "scratch"
+        cache_dir.mkdir()
+        token = upstream.discover_token()
+        staged = raw_preflight.stage_all(list(canonical_inventory()), month, token, root)
+        cohort = RawCohort.from_staged(month, run_id, root, staged)
 
     if cohort is not None:
         if not args.skip_raw_upload:
@@ -771,6 +788,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-verify", action="store_true")
     p.add_argument("--verify-sample-size", type=int, default=1000)
     p.add_argument("--skip-raw-upload", action="store_true")
+    p.add_argument(
+        "--raw-cohort-dir",
+        help="new attempt directory for pinned RFB ZIPs and transform scratch (local only)",
+    )
     p.set_defaults(func=command_produce)
 
     p = sub.add_parser("upload-outputs")

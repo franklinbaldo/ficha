@@ -404,3 +404,90 @@ def test_real_produce_rejects_mutated_cohort_and_stale_attestation(tmp_path, mon
     assert args.descriptor.read_bytes() == old_bytes
     with pytest.raises(ValueError):
         cli._require_source_attestation(args.month, out, old_descriptor)
+
+
+@pytest.mark.parametrize("failure", ["first", "last", "none"])
+def test_cli_stages_cohort_after_invalidating_receipt(tmp_path, monkeypatch, failure):
+    out, receipt_path, old_descriptor = _prepare(tmp_path, monkeypatch)
+    descriptor_path = tmp_path / "descriptor.json"
+    descriptor_path.write_text(json.dumps(old_descriptor))
+    old_bytes = descriptor_path.read_bytes()
+    root = tmp_path / "new-attempt"
+    calls = []
+
+    def forbid(*args, **kwargs):
+        pytest.fail("local cohort must not reach legacy fetch, credentials or upload")
+
+    def discover():
+        calls.append("discover")
+        assert json.loads(receipt_path.read_text())["status"] == "failed"
+        return "synthetic"
+
+    def stage(specs, month, token, target):
+        calls.append("stage")
+        assert target == root
+        assert month == "2026-07" and token == "synthetic"
+        assert json.loads(receipt_path.read_text())["status"] == "failed"
+        assert len(specs) == 37
+        staged = {}
+        for i, spec in enumerate(specs):
+            if (failure == "first" and i == 0) or (failure == "last" and i == 36):
+                raise RuntimeError("synthetic stage failure")
+            path = target / spec.name
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("data.csv", spec.name)
+            body = path.read_bytes()
+            staged[spec.name] = (path, len(body), hashlib.sha256(body).hexdigest())
+        return staged
+
+    def transform(month, **kwargs):
+        calls.append("transform")
+        cohort = kwargs["cohort"]
+        assert cohort.root == root
+        assert kwargs["cache_dir"] == root / "scratch"
+        assert cohort.run_id == "test:run:7" and len(cohort.pins) == 37
+        for pin in cohort.pins:
+            with cohort.open_verified(pin.name) as handle:
+                assert hashlib.sha256(handle.read()).hexdigest() == pin.sha256
+        _write_receipt(receipt_path, _receipt())
+
+    monkeypatch.setattr(cli.upstream, "discover_token", discover)
+    monkeypatch.setattr(cli.raw_preflight, "stage_all", stage)
+    monkeypatch.setattr(cli.transform, "transform_snapshot", transform)
+    monkeypatch.setattr(cli.transform.fetcher_mod, "default_chain", forbid)
+    monkeypatch.setattr(cli, "_require_secret", forbid)
+    monkeypatch.setattr(cli.upload, "stream_raw_zips_to_ia", forbid)
+    monkeypatch.setattr(cli, "run_monthly_gate", lambda *args: calls.append("gate"))
+    monkeypatch.setattr(cli, "build_production_descriptor", lambda *args: _descriptor())
+    argv = [
+        "produce",
+        "--month",
+        "2026-07",
+        "--output-dir",
+        str(out),
+        "--descriptor",
+        str(descriptor_path),
+        "--raw-cohort-dir",
+        str(root),
+        "--skip-raw-upload",
+        "--no-verify",
+    ]
+    if failure != "none":
+        with pytest.raises(RuntimeError, match="synthetic stage failure"):
+            cli.main(argv)
+        assert calls == ["discover", "stage"]
+        assert descriptor_path.read_bytes() == old_bytes
+        assert json.loads(receipt_path.read_text())["status"] == "failed"
+        with pytest.raises(ValueError):
+            cli._require_source_attestation("2026-07", out, old_descriptor)
+    else:
+        assert cli.main(argv) == 0
+        assert calls == ["discover", "stage", "transform", "gate"]
+        descriptor = json.loads(descriptor_path.read_text())
+        assert descriptor["source_attestation"]["raw_upload_status"] == "pending"
+        assert len(descriptor["source_attestation"]["local_cohort_sha256"]) == 64
+        assert len(list(root.glob("*.zip"))) == 37
+        with pytest.raises(FileExistsError):
+            cli.main(argv)
+        assert len(list(root.glob("*.zip"))) == 37
+        assert calls == ["discover", "stage", "transform", "gate"]
