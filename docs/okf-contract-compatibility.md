@@ -1,8 +1,8 @@
 # P4-A: matriz OKF / Zod / Parquet publicado
 
 Estado de referência: `main@98c5c110d9938d55b40c91d2309c99e40b186758` (16/11/2026).
-Escopo: **observação e testes de compatibilidade**, sem alterar schemas físicos,
-manifesto, publicações, views ou a RFC 0001 (Accepted). A RFC 0001A continua Draft.
+Escopo: testes de compatibilidade e correção focal do consumidor legado v1,
+sem alterar schemas físicos, manifesto, publicações, SQL ou a RFC 0001 (Accepted). A RFC 0001A continua Draft.
 
 ## Fronteira observada
 
@@ -57,7 +57,7 @@ de **dívida existente**, não autorização para aceitar linhas através do Zod
 gerado. Se o gerador ou os contratos forem corrigidos por decisão posterior,
 a lista deve ser revisada junto à mudança, com teste de valores reais/nulos.
 
-## Fronteira provisória de validação (proposta, não aprovada)
+## Fronteira de validação (correção focal proposta)
 
 Até a decisão da ADR 0027 e de versionamento, o contrato **público v1**
 é a referência observável para valores recebidos pelas views. O Zod
@@ -71,9 +71,9 @@ de paridade sozinho não detectaria esse enfraquecimento). Campos de
 metadados do gerado não são colunas e ficam fora desse teste.
 
 A futura escolha de contrato por `schema_version`/competência e a
-política de colunas extras nas views requerem decisão coordenada com
-🐙 Polvo e 🐘 Elefante. Nada aqui altera o parser em runtime, o
-Parquet físico, o contrato publicado ou a RFC 0001 aceita.
+política futura de colunas extras requerem decisão coordenada com
+🐙 Polvo e 🐘 Elefante. Esta PR preserva a rejeição de extras na view
+legada e não altera o Parquet físico, o contrato publicado ou a RFC 0001.
 
 ## Garantias e lacunas do teste isolado
 
@@ -116,103 +116,29 @@ O adaptador `web/src/lib/okf-row-schemas.ts` também não seleciona o
 contrato pela versão do snapshot. Ambas são dependências de decisão do
 Elefante/Polvo e não foram alteradas.
 
-### Consumidor de views do Astro legado: fronteira observável
+### Consumidor de views do Astro legado: correção focal R526
 
-O módulo legado `web/src/lib/okf-views.ts` chama
-`getOkfParquetRowSchema(view.output)` e depois `safeParse(row)`.
-Esse adaptador usa **Zod gerado OKF** (`web/src/lib/okf-row-schemas.ts`),
-não o schema público v1. Para `Socio`, o v1 permite
-`cnpj_socio: null`, enquanto o gerado exige `z.string()`. Uma linha
-sintética de sócio PF com esse campo nulo é aceita por
-`web/src/schemas/v1/socio.ts`, mas recusada por
-`validateOkfConvenienceViewRows('socios_de_raizes_ativas', ...)`.
-O teste Vitest do consumidor registra explicitamente as duas expectativas,
-sem alterar o comportamento atual.
+Historicamente o consumidor chamava `getOkfParquetRowSchema(view.output)`
+e rejeitava sócio PF com `cnpj_socio: null` ou Cnpj com
+`nome_fantasia: null`, mas aceitava enums inválidos como porte 99.
+A correção desta PR usa os Zods públicos v1 com `.strict()` somente
+na validação de saída de `web/src/lib/okf-views.ts`. Não altera o gerado,
+o SQL, o contrato público, a seleção por competência ou o site SSG.
 
-Uma segunda diferença de aceitação também é exercitável sem consultar dados
-remotos: o v1 rejeita códigos fora dos enums `tipo`, `tipo_descricao` e
-`faixa_etaria` de `Socio`, mas o gerado usa `z.string()` e os admite.
-Testes adicionais exercitam **validadores de campo** para dois nulos
-representativos em `Cnpj.nome_fantasia` e
-`Raiz.ente_federativo_responsavel`, e os outros quatro domínios enum
-(`Cnpj.identificador_matriz_filial`, `Cnpj.porte_empresa`,
-`Cnpj.situacao_cadastral`, `Raiz.porte_empresa`). Assim os sete enums
-inventariados têm um controle runtime. Os testes anteriores de
-`Cnpj` e `Raiz` isolam o validador **de campo**; não confundir esse nível
-de prova com a aceitação de linha inteira.
+As contraprovas dos dois schemas continuam: 28 campos nullable em linhas
+completas (22 Cnpj, 1 Raiz, 5 Socio), sete enums (3/1/3), 86 campos
+obrigatórios e colunas extras. Os testes do consumidor passam a exigir
+aceitação dos 27 nulos e recusa dos seis enums inválidos nas duas saídas
+existentes (Cnpj e Socio), inclusive no segundo item de um lote.
+Coluna ausente continua diferente de null; coluna extra continua rejeitada.
+Raiz é input da view relacional, não uma saída efetivamente testada.
 
-Três testes adicionais usam **linhas sintéticas completas** de `Cnpj`
-(52 colunas) e `Raiz` (18 colunas), enumeradas explicitamente sem derivar
-as fixtures do gerador sob teste. Primeiro verificam que os dois validadores
-aceitam a linha de controle. Em seguida comprovam, por `safeParse` da
-**linha inteira**, a rejeição OKF de `null` permitido pelo v1 em
-`Cnpj.nome_fantasia` e `Raiz.ente_federativo_responsavel`, e a aceitação
-OKF de valores inválidos em quatro enums v1 de Cnpj/Raiz. Isso estende a
-contraprova runtime aos três tipos. Um teste posterior percorre **28 testemunhas
-literais de nulabilidade** em linhas sintéticas completas, independentes dos
-schemas gerados: 22 campos Cnpj, 1 Raiz e 5 Socio. Para cada mutação isolada,
-`safeParse` da linha no v1 deve aceitar o `null`, enquanto o OKF gerado
-deve rejeitá-lo. Isso exercita os 28 desvios em runtime sem inferir que a
-nulabilidade física dos Parquets reais ou a política do novo site SSG sejam
-equivalentes.
-
-Uma terceira diferença ocorre com coluna futura: o `z.object` público v1
-aceita a linha e retira a chave desconhecida, enquanto o adaptador de views
-aplica `.strict()` e a rejeita. Um controle posterior percorre **Cnpj, Raiz e
-Socio com linhas completas independentes**: (a) linha válida aceita nos dois
-validadores, (b) campo nullable **ausente** rejeitado nos dois, embora o mesmo
-campo com `null` seja aceito pelo v1, e (c) coluna `future_column` aceita e
-descartada pelo v1, mas rejeitada pelo gerado OKF. Assim, `null` não é
-confundido com ausência nem a política de evolução de colunas é inferida
-a partir de um único tipo. Todos são casos sintéticos do consumidor legado
-Astro; não provam Parquet físico nem o SSG público. Os testes documentam
-estas fronteiras, **sem corrigir nem aprovar** mudança de validador,
-contrato ou versão.
-
-O consumidor `validateOkfConvenienceViewRows('empresas_ativas', ...)` também
-recebe `Cnpj` e apresenta, em linha sintética completa, as duas direções:
-rejeita `nome_fantasia: null` que o v1 aceita e admite `porte_empresa: '99'`
-que o v1 recusa. A regressão chama o consumidor real, sem consultar Parquet,
-IA ou a home SSG; não autoriza substituir contratos nem publicar dados.
-
-A regressão de lote sintético estende essa observação para a prévia de duas
-linhas. No consumidor `empresas_ativas`, um segundo Cnpj com
-`nome_fantasia: null` (v1 válido) interrompe a validação identificando
-**row 1**, ao passo que um segundo Cnpj com `porte_empresa: '99'` (v1 inválido)
-é devolvido normalmente pelo validador OKF. Na view
-`socios_de_raizes_ativas`, o segundo sócio PF com `cnpj_socio: null`
-também produz erro em **row 1**, apesar da aceitação pública v1. São
-testemunhas de **validação de output e de lote**, não uma execução de SQL nem
-afirmação de que essas linhas estejam nos Parquets publicados. Em especial,
-a view relacional declara `Raiz` como **input**, mas
-`validateOkfConvenienceViewRows` valida somente o **output Socio**;
-seu sucesso não atesta a nulabilidade, integridade referencial ou versão
-da relação `Raiz` consumida pelo JOIN.
-
-A regressão seguinte distingue explicitamente **formato da saída** de
-**correção semântica da consulta**. Uma linha Cnpj sintética com
-`situacao_cadastral: '08'` é válida no Zod v1 e passa pelo validador
-OKF de saída de `empresas_ativas`, embora a SQL da view filtre
-`situacao_cadastral = '02'`. Analogamente, um Socio sintético com
-`cnpj_base: '99999999'` passa pelo validador de saída de
-`socios_de_raizes_ativas` sem que uma relação Raiz correspondente tenha
-sido apresentada ao validador. **Isso não demonstra defeito no SELECT/JOIN**:
-o teste deliberadamente não executa SQL. Demonstra apenas que
-`validateOkfConvenienceViewRows`, quando invocado isoladamente, não
-atesta a seleção ativa, a existência da Raiz, a cardinalidade do JOIN,
-a competência dos inputs ou a integridade referencial. A página Astro
-legada efetua a consulta separadamente antes de chamar o validador;
-nem essa composição nem o teste provam a versão/proveniência dos Parquets
-consumidos. O site público SSG permanece fora do escopo.
-
-Essa diferença é **dívida já conhecida**, não um incidente novo na
-home pública SSG (`site/`), que é separada do módulo Astro `web/`.
-O teste não consulta Parquet remoto nem prova que determinada linha
-foi publicada. Antes de usar esse validador numa busca SSG ou substituir
-o contrato gerado, decidir com 🐙 Polvo/🐘 Elefante qual contrato lógico
-e versão governam valores `null`, enums e campos ausentes (ADR 0027,
-PR #253 ainda em proposta). Não equiparar a paridade estática SQL/Zod
-à aceitação de linhas pelo validador.
+Validar uma linha não atesta o SELECT/JOIN: Cnpj inativo e Socio sem
+Raiz apresentada ainda podem ter formato válido. A SQL é testada
+separadamente, sem prova de competência, PK/FK ou bytes publicados.
+Esta correção é candidata para o consumidor legado v1, não uma decisão
+da ADR #253 sobre futuros contratos/versões ou prova de incidente no SSG.
+A PR permanece draft até os checks aplicáveis e a coordenação.
 
 ## Baseline independente de colunas públicas v1 (18/11/2026)
 
@@ -241,9 +167,8 @@ sobre o SHA de origem da PR, sem instalar pacotes, gerar dados ou usar
 segredos. Uma PR que só altera `knowledge/**` não deve depender do filtro
 `web/**` do job atual de CI, que não observa esse diretório.
 
-**Próxima decisão, não executada:** alinhar política de `null` e versão
-com o dono do contrato público, e só então revisar gerador/consumidores e
-acrescentar provas de `safeParse`/Parquet sobre fixtures. A avaliação das
+**Próxima decisão, não executada:** alinhar versão e política futura com
+o dono do contrato público antes de modificar o gerador ou outros consumidores. A avaliação das
 RFCs 0001/0001A pertence ao Polvo e ao Elefante. Não se propõe nova
 materialização física.
 
