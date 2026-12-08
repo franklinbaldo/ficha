@@ -78,11 +78,21 @@ export async function mountCompany(doc, {loadManifest = fetchManifest, lookup = 
   const form = byId(doc,'empresa-form'), state = byId(doc,'empresa-estado');
   const output = byId(doc,'empresa-resultado'), submit = byId(doc,'empresa-enviar');
   if (![input,select,form,state,output,submit].every(Boolean)) return;
-  let manifest;
+  let manifest, dates;
+  const invalidDateMessage = 'Competência solicitada inválida ou ambígua. Selecione uma competência do catálogo.';
   try {
     manifest = await loadManifest();
-    populateDateSelect(doc,select,manifest,params().get('competencia') || manifest.current);
-    status(state,'Selecione uma competência e informe um CNPJ completo.');
+    dates = new Set(snapshotsDescending(manifest).map(s => s.date));
+    const requested = params().getAll('competencia');
+    const valid = requested.length === 0 ||
+      (requested.length === 1 && dates.has(requested[0]));
+    populateDateSelect(doc,select,manifest,valid ? requested[0] ?? manifest.current : manifest.current);
+    if (!valid) {
+      option(doc,select,'','Selecione uma competência');
+      select.options[select.options.length-1].disabled = true;
+      select.value = '';
+    }
+    status(state,valid ? 'Selecione uma competência e informe um CNPJ completo.' : invalidDateMessage,!valid);
   } catch (error) {
     status(state,'Não foi possível carregar o catálogo: '+error.message,true);
     submit.disabled = true;
@@ -96,6 +106,11 @@ export async function mountCompany(doc, {loadManifest = fetchManifest, lookup = 
   async function lookupSubmit(event) {
     event?.preventDefault();
     if (busy) return;
+    if (!dates.has(select.value)) {
+      output.replaceChildren();
+      status(state,invalidDateMessage,true);
+      return;
+    }
     const cnpj = canonicalCnpj(input.value);
     if (!cnpj) { setParams({cnpj:null,competencia:null}); status(state,'Informe um CNPJ completo, numérico ou alfanumérico.',true); output.replaceChildren(); selection.markTerminal(); return; }
     const date = select.value;
