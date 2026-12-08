@@ -14,6 +14,14 @@ def _write_exact(handle, chunk):
         raise OSError("short write in provisional ZIP sink")
 
 
+def _require_fresh_destination(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return
+    raise FileExistsError(f"ZIP admission destination already exists: {path}")
+
+
 @dataclass
 class AdmissionBudget:
     expanded: int = 0
@@ -31,10 +39,13 @@ def extract_admitted_zip(
 
     This is the experimental B route. No production caller selects it yet;
     semantic name/alias policy remains provisional. The budget advances only
-    after every member and sink is closed and staging is published.
+    after every member and sink is closed and staging is published. The caller
+    must own the destination namespace exclusively; these checks are not an
+    atomic no-replace operation against concurrent external writers.
     """
     if budget is None:
         budget = AdmissionBudget()
+    _require_fresh_destination(dest_dir)
     dest_dir.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest_dir.parent) as temporary:
         staging = Path(temporary) / "admitted"
@@ -63,6 +74,7 @@ def extract_admitted_zip(
                 archive, expanded=budget.expanded, members=budget.members, sink_for=sink_for
             )
         # No sink or archive handle remains open; close failure cannot publish.
+        _require_fresh_destination(dest_dir)
         staging.rename(dest_dir)
         budget.expanded, budget.members = totals
         return [dest_dir / name for name in names]
