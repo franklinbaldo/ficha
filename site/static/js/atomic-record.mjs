@@ -265,7 +265,7 @@ export function selectV11Establishment(company,target) {
   return exact;
 }
 export function planAtomicV11Record(manifest,date,input) {
-  const cnpj=String(input??'').trim().replace(/[.\/\-\s]/g,'').toUpperCase();
+  const cnpj=String(input??'').trim().replace(/[.\/\-\s]/g,'').replace(/[a-z]/g, ch => ch.toUpperCase());
   if(!validV11Cnpj(cnpj))throw new CnpjInputError('CNPJ inválido: confira os dígitos verificadores');
   return Object.freeze({...planAtomicV11Root(manifest,date,cnpj.slice(0,8)),cnpj});
 }
