@@ -5,7 +5,7 @@ export const COMPANY_SELECT_FIELDS = Object.freeze([
   'cnpj', 'razao_social', 'nome_fantasia', 'uf',
   'cnae_principal_codigo', 'cnae_principal_descricao', 'municipio_nome',
   'capital_social', 'opcao_simples', 'data_opcao_simples', 'data_exclusao_simples',
-  'opcao_mei', 'data_opcao_mei',
+  'opcao_mei', 'data_opcao_mei', 'data_exclusao_mei',
 ]);
 const FIELDS = COMPANY_SELECT_FIELDS.join(', ');
 const EXACT = `SELECT ${FIELDS} FROM cnpjs WHERE cnpj = ? LIMIT 1`;
