@@ -160,6 +160,7 @@ jobs:
             --json bench/.work/benchmark.json
           uv run python bench/ab_contatos_cnaes.py --repeats 1
           uv run python bench/ab_typed_keys.py --repeats 1
+          uv run python bench/ab_zip_admission.py
           rm -rf bench/.work
 
   etl-windows:
