@@ -66,6 +66,11 @@ export async function fetchCurrentDataset({
   if (response.status === 404) return null;
   // No Range was requested; a 201/206 body must not masquerade as a full manifest.
   if (response.status !== 200) throw new Error(`manifest.json: HTTP ${response.status}`);
+  // Same full-object contract as the catalogue reader; reject before parsing.
+  if (response.headers?.get?.('content-range') != null) {
+    try { void response.body?.cancel?.().catch(() => {}); } catch { /* Best effort. */ }
+    throw new Error('manifest.json: HTTP 200 com Content-Range inesperado');
+  }
   return currentDataset(await response.json());
 }
 

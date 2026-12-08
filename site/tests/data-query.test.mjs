@@ -58,6 +58,26 @@ test('manifesto recusa HTTP 201 e 206 sem pedir Range, mesmo com JSON válido', 
   }
 });
 
+test('manifesto analítico recusa HTTP 200 com Content-Range antes do JSON', async () => {
+  const raw = await fixture();
+  for (const value of ['bytes 0-19/100', '']) {
+    let decoded = 0;
+    let cancelled = 0;
+    await assert.rejects(fetchCurrentDataset({fetchImpl: async () => ({
+      status: 200,
+      headers: {get: name => name.toLowerCase() === 'content-range' ? value : null},
+      body: {cancel: async () => { cancelled++; }},
+      json: async () => { decoded++; return raw; },
+    })}), /Content-Range inesperado/);
+    assert.equal(decoded, 0);
+    assert.equal(cancelled, 1);
+  }
+  const data = await fetchCurrentDataset({fetchImpl: async () => ({
+    status: 200, headers: {get: () => null}, json: async () => raw,
+  })});
+  assert.equal(data.date, raw.current);
+});
+
 test('SQL parametrizado preserva CNPJ numérico, alfa e busca por nome', () => {
   for (const [raw,text] of [
     ['11.222.333/0001-81','11222333000181'],
