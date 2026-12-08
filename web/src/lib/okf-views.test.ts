@@ -125,13 +125,13 @@ describe('OKF convenience views', () => {
     expect(view.sql).toContain('JOIN raizes');
   });
 
-  it('validates physical rows with the generated output schema', () => {
+  it('validates physical rows with the strict public-v1 output schema', () => {
     expect(validateOkfConvenienceViewRows('socios_de_raizes_ativas', [socioRow])).toEqual([
       socioRow,
     ]);
   });
 
-  it('documents the existing public-v1 nullable-row mismatch at the OKF view boundary', () => {
+  it('accepts a public-v1 PF row with no partner CNPJ', () => {
     // A PF row may legitimately have no CNPJ for the partner.
     // The generated OKF schema is deliberately not equivalent to public v1.
     const publicV1Row = {
@@ -143,12 +143,13 @@ describe('OKF convenience views', () => {
     };
 
     expect(PublicV1SocioSchema.safeParse(publicV1Row).success).toBe(true);
-    expect(() =>
-      validateOkfConvenienceViewRows('socios_de_raizes_ativas', [publicV1Row])
-    ).toThrow(/cnpj_socio/);
+    expect(okfParquetRowSchemas.Socio.safeParse(publicV1Row).success).toBe(false);
+    expect(validateOkfConvenienceViewRows('socios_de_raizes_ativas', [publicV1Row])).toEqual([
+      publicV1Row,
+    ]);
   });
 
-  it('documents generated OKF enum widening for three Socio public-v1 domains', () => {
+  it('rejects three invalid Socio public-v1 enum values at the view boundary', () => {
     // The generated shape uses unrestricted z.string() for these public enums.
     // Keep this as evidence of incompatibility, not as an accepted wire contract.
     const invalidPublicCodes = [
@@ -159,9 +160,9 @@ describe('OKF convenience views', () => {
     for (const changed of invalidPublicCodes) {
       const row = { ...socioRow, ...changed };
       expect(PublicV1SocioSchema.safeParse(row).success).toBe(false);
-      expect(validateOkfConvenienceViewRows('socios_de_raizes_ativas', [row])).toEqual([
-        row,
-      ]);
+      expect(okfParquetRowSchemas.Socio.safeParse(row).success).toBe(true);
+      expect(() => validateOkfConvenienceViewRows('socios_de_raizes_ativas', [row]))
+        .toThrow(/invalid Socio row 0/);
     }
   });
 
@@ -215,40 +216,34 @@ describe('OKF convenience views', () => {
     expect(okfParquetRowSchemas.Raiz.safeParse(raizWholeRow).success).toBe(true);
   });
 
-  it('records Cnpj view consumer acceptance divergence, not a published-row verdict', () => {
+  it('accepts public-v1 nullable Cnpj fields and rejects widened enums', () => {
     const nullName = { ...cnpjWholeRow, nome_fantasia: null };
     expect(PublicV1CnpjSchema.safeParse(nullName).success).toBe(true);
-    expect(() => validateOkfConvenienceViewRows('empresas_ativas', [nullName])).toThrow(
-      /nome_fantasia/
-    );
+    expect(validateOkfConvenienceViewRows('empresas_ativas', [nullName])).toEqual([nullName]);
 
     const invalidPorte = { ...cnpjWholeRow, porte_empresa: '99' };
     expect(PublicV1CnpjSchema.safeParse(invalidPorte).success).toBe(false);
-    expect(validateOkfConvenienceViewRows('empresas_ativas', [invalidPorte])).toEqual([
-      invalidPorte,
-    ]);
+    expect(() => validateOkfConvenienceViewRows('empresas_ativas', [invalidPorte]))
+      .toThrow(/invalid Cnpj row 0: porte_empresa/);
   });
 
   it('records mixed-row preview failures without claiming live Parquet evidence', () => {
-    // The view helper validates its declared output rows, not the source
-    // relations or the public-v1 semantic contract.
+    // Validate every returned row against public v1, not the source relations.
     const nullableSecondRow = { ...cnpjWholeRow, nome_fantasia: null };
     expect(PublicV1CnpjSchema.safeParse(nullableSecondRow).success).toBe(true);
-    expect(() =>
-      validateOkfConvenienceViewRows('empresas_ativas', [cnpjWholeRow, nullableSecondRow])
-    ).toThrow(/invalid Cnpj row 1: nome_fantasia/);
+    expect(validateOkfConvenienceViewRows('empresas_ativas', [cnpjWholeRow, nullableSecondRow]))
+      .toEqual([cnpjWholeRow, nullableSecondRow]);
 
     const enumSecondRow = { ...cnpjWholeRow, porte_empresa: '99' };
     expect(PublicV1CnpjSchema.safeParse(enumSecondRow).success).toBe(false);
-    expect(
+    expect(() =>
       validateOkfConvenienceViewRows('empresas_ativas', [cnpjWholeRow, enumSecondRow])
-    ).toEqual([cnpjWholeRow, enumSecondRow]);
+    ).toThrow(/invalid Cnpj row 1: porte_empresa/);
 
     const nullableSocio = { ...socioRow, cnpj_socio: null, tipo: '2', tipo_descricao: 'PF' };
     expect(PublicV1SocioSchema.safeParse(nullableSocio).success).toBe(true);
-    expect(() =>
-      validateOkfConvenienceViewRows('socios_de_raizes_ativas', [socioRow, nullableSocio])
-    ).toThrow(/invalid Socio row 1: cnpj_socio/);
+    expect(validateOkfConvenienceViewRows('socios_de_raizes_ativas', [socioRow, nullableSocio]))
+      .toEqual([socioRow, nullableSocio]);
   });
 
   it('demonstrates the Cnpj/Raiz null mismatch on complete rows', () => {
@@ -283,6 +278,7 @@ describe('OKF convenience views', () => {
       const row = { ...cnpjWholeRow, [field]: null };
       expect(PublicV1CnpjSchema.safeParse(row).success, `public Cnpj.${field}`).toBe(true);
       expect(okfParquetRowSchemas.Cnpj.safeParse(row).success, `OKF Cnpj.${field}`).toBe(false);
+      expect(validateOkfConvenienceViewRows('empresas_ativas', [row])).toEqual([row]);
     }
     for (const field of raizGaps) {
       const row = { ...raizWholeRow, [field]: null };
@@ -293,6 +289,7 @@ describe('OKF convenience views', () => {
       const row = { ...socioRow, [field]: null };
       expect(PublicV1SocioSchema.safeParse(row).success, `public Socio.${field}`).toBe(true);
       expect(okfParquetRowSchemas.Socio.safeParse(row).success, `OKF Socio.${field}`).toBe(false);
+      expect(validateOkfConvenienceViewRows('socios_de_raizes_ativas', [row])).toEqual([row]);
     }
   });
 
@@ -306,6 +303,8 @@ describe('OKF convenience views', () => {
       const row = { ...cnpjWholeRow, ...changed };
       expect(PublicV1CnpjSchema.safeParse(row).success).toBe(false);
       expect(okfParquetRowSchemas.Cnpj.safeParse(row).success).toBe(true);
+      expect(() => validateOkfConvenienceViewRows('empresas_ativas', [row]))
+        .toThrow(/invalid Cnpj row 0/);
     }
 
     const raizWithInvalidPorte = { ...raizWholeRow, porte_empresa: '99' };
@@ -356,6 +355,15 @@ describe('OKF convenience views', () => {
     expect(() => validateOkfConvenienceViewRows('socios_de_raizes_ativas', [{}])).toThrow(
       /returned invalid Socio row/
     );
+  });
+
+  it('rejects omitted nullable columns at both actual view boundaries', () => {
+    const { nome_fantasia: _name, ...missingName } = cnpjWholeRow;
+    const { cnpj_socio: _partner, ...missingPartner } = socioRow;
+    expect(() => validateOkfConvenienceViewRows('empresas_ativas', [missingName]))
+      .toThrow(/nome_fantasia/);
+    expect(() => validateOkfConvenienceViewRows('socios_de_raizes_ativas', [missingPartner]))
+      .toThrow(/cnpj_socio/);
   });
 
   it('fails closed when a view adds an undeclared column', () => {

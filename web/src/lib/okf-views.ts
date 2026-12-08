@@ -1,6 +1,16 @@
 import type * as duckdb from '@duckdb/duckdb-wasm';
 import { okfConvenienceViews } from '../generated/ficha-okf.views';
-import { getOkfParquetRowSchema } from './okf-row-schemas';
+import { EstabelecimentoSchema } from '../schemas/v1/estabelecimento';
+import { RaizSchema } from '../schemas/v1/raiz';
+import { SocioSchema } from '../schemas/v1/socio';
+
+// The legacy preview consumes public v1 rows, not OKF document metadata.
+// Keep the existing strict projection boundary (extra columns are an error).
+const publicV1ViewRows = {
+  Cnpj: EstabelecimentoSchema.strict(),
+  Raiz: RaizSchema.strict(),
+  Socio: SocioSchema.strict(),
+} as const;
 
 export function getOkfConvenienceView(name: string) {
   const view = okfConvenienceViews.find((item) => item.name === name);
@@ -10,7 +20,8 @@ export function getOkfConvenienceView(name: string) {
 
 export function validateOkfConvenienceViewRows(name: string, rows: readonly unknown[]) {
   const view = getOkfConvenienceView(name);
-  const schema = getOkfParquetRowSchema(view.output);
+  const schema = publicV1ViewRows[view.output];
+  if (!schema) throw new Error(`Unknown public v1 view row type: ${view.output}`);
   return rows.map((row, index) => {
     const parsed = schema.safeParse(row);
     if (!parsed.success) {
