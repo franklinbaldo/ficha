@@ -16,6 +16,7 @@ import shutil
 import sys
 import uuid
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -132,19 +133,31 @@ def _paths(root: Path, part: int) -> dict[str, Path]:
     }
 
 
-def _copy_override(source: Path, target: Path) -> None:
+def _copy_override(
+    source: Path,
+    target: Path,
+    *,
+    validate: Callable[[Path], None] | None = None,
+) -> None:
     if not source.is_file():
         raise FileNotFoundError(source)
     target.parent.mkdir(parents=True, exist_ok=True)
-    if source.resolve() != target.resolve():
-        temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
-        try:
-            shutil.copy2(source, temporary)
-            if not zipfile.is_zipfile(temporary):
-                raise RuntimeError(f"local override is not a valid ZIP: {source}")
-            os.replace(temporary, target)
-        finally:
-            temporary.unlink(missing_ok=True)
+    if source.resolve() == target.resolve():
+        if not zipfile.is_zipfile(target):
+            raise RuntimeError(f"local override is not a valid ZIP: {source}")
+        if validate is not None:
+            validate(target)
+        return
+    temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        shutil.copy2(source, temporary)
+        if not zipfile.is_zipfile(temporary):
+            raise RuntimeError(f"local override is not a valid ZIP: {source}")
+        if validate is not None:
+            validate(temporary)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _raw_cache_dir(
@@ -170,11 +183,12 @@ def _ensure_zip(
     *,
     zip_override: Path | None,
     client: httpx.Client | None,
+    validate_override: Callable[[Path], None] | None = None,
 ) -> tuple[Path, str]:
     raw_dir = _raw_cache_dir(raw_dir, remote, explicit_override=zip_override is not None)
     target = raw_dir / remote.name
     if zip_override is not None:
-        _copy_override(zip_override, target)
+        _copy_override(zip_override, target, validate=validate_override)
         if not zipfile.is_zipfile(target):
             raise RuntimeError(f"local override is not a valid ZIP: {zip_override}")
         return target, "local-override"
@@ -331,6 +345,23 @@ def run_historical_shadow(
     zip_path: Path | None = None
     csv_path: Path | None = None
     acquisition = "unknown"
+    attempted_override: dict[str, Any] | None = None
+
+    def admit_override(candidate: Path) -> None:
+        nonlocal csv_path, attempted_override
+        try:
+            csv_path = _extract_one(candidate, paths["extract_dir"], admission_mode="b")
+        except Exception:
+            # Record the rejected staged bytes, not a claim that the cache contains them.
+            try:
+                attempted_override = {
+                    "bytes": candidate.stat().st_size,
+                    "sha256": _sha256(candidate),
+                }
+            except OSError:
+                pass
+            raise
+
     paths["failure"].unlink(missing_ok=True)
     try:
         zip_path, acquisition = _ensure_zip(
@@ -338,8 +369,10 @@ def run_historical_shadow(
             paths["raw_dir"],
             zip_override=zip_override,
             client=client,
+            validate_override=admit_override if admission_mode == "b" else None,
         )
-        csv_path = _extract_one(zip_path, paths["extract_dir"], admission_mode=admission_mode)
+        if csv_path is None:
+            csv_path = _extract_one(zip_path, paths["extract_dir"], admission_mode=admission_mode)
         report = canonical_shadow.run_shadow_part(
             csv_path,
             paths["output"],
@@ -398,6 +431,8 @@ def run_historical_shadow(
             },
             "error": str(exc),
         }
+        if attempted_override is not None:
+            failure["source"]["attempted_override"] = attempted_override
         if zip_path is not None and zip_path.is_file():
             failure["source"]["zip"] = _checked_file(zip_path)
         if csv_path is not None and csv_path.is_file():

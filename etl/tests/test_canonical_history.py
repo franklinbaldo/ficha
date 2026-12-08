@@ -6,13 +6,14 @@ import csv
 import hashlib
 import io
 import json
+import struct
 import zipfile
 from pathlib import Path
 
 import httpx
 import pytest
 
-from ficha_etl import canonical_history, canonical_shadow, registry
+from ficha_etl import canonical_history, canonical_shadow, registry, zip_admission
 from ficha_etl.sources import RemoteFile
 
 
@@ -243,9 +244,11 @@ def test_admission_mode_is_part_of_checkpoint_identity(tmp_path):
     assert second.manifest["code"]["zip_admission_mode"] == "b"
     assert len(second.manifest["code"]["zip_admission"]) == 64
     assert len(second.manifest["code"]["raw_preflight"]) == 64
-    third = canonical_history.run_historical_shadow("2026-04", 0, root, admission_mode="b")
+    third = canonical_history.run_historical_shadow(
+        "2026-04", 0, root, zip_override=zip_path, admission_mode="b"
+    )
     assert third.reused
-    fourth = canonical_history.run_historical_shadow("2026-04", 0, root)
+    fourth = canonical_history.run_historical_shadow("2026-04", 0, root, zip_override=zip_path)
     assert not fourth.reused
     assert "zip_admission_mode" not in fourth.manifest["code"]
 
@@ -357,6 +360,76 @@ def test_shared_raw_cache_does_not_resume_partial_from_another_url(tmp_path, nam
     assert target.read_bytes() == payload
     assert (a_dir / name).read_bytes() == b"partial from April"
     assert target != raw / name
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("defect", ["crc", "extra-member"])
+def test_b_rejected_staged_override_preserves_prior_cache(tmp_path, monkeypatch, force, defect):
+    valid = tmp_path / "valid.zip"
+    other = tmp_path / "other.zip"
+    bad = tmp_path / "bad.zip"
+    root = tmp_path / "run"
+    _write_zip(valid, [_row(nome_fantasia="A")])
+    _write_zip(other, [_row(nome_fantasia="B")])
+    first = canonical_history.run_historical_shadow(
+        "2026-04", 0, root, zip_override=valid, admission_mode="b"
+    )
+    cached = Path(first.manifest["source"]["zip"]["path"])
+    evidence = {
+        p: p.read_bytes()
+        for p in (first.output_path, first.quality_path, first.metrics_path, first.manifest_path)
+    }
+    if defect == "extra-member":
+        _write_zip(bad, [_row(nome_fantasia="B")], extra_file=True)
+        expected_error = "expected exactly one extracted CSV"
+    else:
+        with zipfile.ZipFile(other) as archive:
+            name = archive.namelist()[0]
+            csv_bytes = archive.read(name)
+        with zipfile.ZipFile(bad, "w", compression=zipfile.ZIP_STORED) as archive:
+            archive.writestr(name, csv_bytes)
+        raw = bytearray(bad.read_bytes())
+        name_len, extra_len = struct.unpack_from("<HH", raw, 26)
+        raw[30 + name_len + extra_len] ^= 1
+        bad.write_bytes(raw)
+        expected_error = "CRC failed"
+    assert zipfile.is_zipfile(bad)
+    calls = 0
+    extract = zip_admission.extract_admitted_zip
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return extract(*args, **kwargs)
+
+    monkeypatch.setattr(zip_admission, "extract_admitted_zip", counted)
+    with pytest.raises(RuntimeError, match=expected_error):
+        canonical_history.run_historical_shadow(
+            "2026-04", 0, root, zip_override=bad, admission_mode="b", force=force
+        )
+    assert calls == 1
+    assert cached.read_bytes() == valid.read_bytes()
+    for path, original in evidence.items():
+        assert path.read_bytes() == original
+    failure = json.loads((root / "evidence" / "part-0.history.failure.json").read_text())
+    assert failure["source"]["attempted_override"] == {
+        "bytes": bad.stat().st_size,
+        "sha256": hashlib.sha256(bad.read_bytes()).hexdigest(),
+    }
+    assert not list((root / "raw").rglob("*.tmp"))
+    again = canonical_history.run_historical_shadow(
+        "2026-04", 0, root, zip_override=valid, admission_mode="b"
+    )
+    assert again.reused
+    assert calls == 1
+    second = canonical_history.run_historical_shadow(
+        "2026-04", 0, root, zip_override=other, admission_mode="b"
+    )
+    assert not second.reused
+    assert calls == 2
+    assert second.manifest["source"]["zip"]["sha256"] == hashlib.sha256(
+        other.read_bytes()
+    ).hexdigest()
 
 
 @pytest.mark.parametrize("cold", [False, True])
