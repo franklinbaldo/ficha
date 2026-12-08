@@ -383,6 +383,7 @@ def test_stale_generation_refused_without_overwrite(setup, monkeypatch, stale_co
     require(claim is not None and claim.pin.name == first)
     require(authority.receipt_for_claim(claim) is None)
 
+
 @pytest.mark.parametrize("failure", ["open", "same-inode"])
 def test_last_staged_source_failure_precedes_reserve(setup, monkeypatch, failure):
     """Retire the old late-egress witness without bypassing real admission."""
