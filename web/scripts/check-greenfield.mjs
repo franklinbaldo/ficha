@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { checkExploreStates } from './check-explore-states.mjs';
+import {checkCompanyMonth} from './check-company-month.mjs';
 
 const base=process.argv[2] || 'http://127.0.0.1:4321/ficha/';
 const out=process.argv[3] || '../accessibility-evidence';
@@ -31,7 +32,7 @@ try {
       serviceWorkers:'block'});
     const errors=[];
     page.on('pageerror',err=>errors.push(err.message));
-    // This smoke tests shipped frontend and manifest only: never fetch an archival Parquet.
+    // No archival Parquet I/O.
     await page.route('https://archive.org/**',route=>route.abort('blockedbyclient'));
     const view={viewport:viewport.name,checks:[]};
     try {
@@ -61,8 +62,7 @@ try {
       const archiveRegion=page.getByRole('region',{name:'Arquivos declarados no manifesto'});
       assert.equal(await archiveRegion.count(),1,'lista deve expor uma região nomeada');
       assert.equal(await archiveRegion.locator('details.archive-file').count(),files);
-      // Capture evidence from the unfiltered DOM. Filtering must not rewrite the
-      // selected member's declared size, digest or destination URL.
+      // Filtering preserves declared size, digest and URL.
       const beforeFilter=await page.evaluate(()=>{
         const item=[...document.querySelectorAll('#acervo-resultado .archive-file')]
           .find(el=>el.querySelector('summary strong')?.textContent.trim().startsWith('companies/0'));
@@ -295,27 +295,7 @@ try {
       view.checks.push({page:'empresa',invalidInputRejected:true});
       await page.screenshot({path:out+'/greenfield-empresa-'+viewport.name+'.png',fullPage:true});
 
-      if(viewport.name==='mobile'){
-        let gets=0;
-        page.on('request',r=>{if(r.url().includes('archive.org/'))gets++;});
-        const date=await page.locator('#empresa-competencia').inputValue();
-        for(const query of ['competencia=','competencia='+date+'&competencia='+date]){
-          const url=base+'empresa/?cnpj=33000167000101&'+query+'#teste';
-          await page.goto(url);
-          await page.waitForFunction(()=>document.querySelector('#empresa-estado').textContent.includes('inválida ou ambígua'));
-          const month=page.locator('#empresa-competencia');
-          assert.equal(await month.inputValue(),'');
-          await page.locator('#empresa-enviar').click();
-          await page.waitForLoadState('networkidle');
-          assert.equal(page.url(),url);
-          assert.equal(await page.locator('#empresa-resultado').textContent(),'');
-          await month.selectOption(date);
-          assert.equal(await month.inputValue(),date);
-        }
-        assert.equal(gets,0);
-        view.checks.push({page:'empresa-explicit-invalid',archiveGets:gets});
-      }
-
+      await checkCompanyMonth(page,base,viewport,view);
       assert.deepEqual(errors,[],'nenhum erro de JS nas páginas novas');
       reports.push({...view,status:'PASS'});
     }catch(error){
