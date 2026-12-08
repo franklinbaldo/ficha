@@ -3,6 +3,7 @@
 A pin is evidence of observed bytes, not independent remote custody. This
 module cannot authorize a real PUT, finalize a descriptor, or prove a fence.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -114,7 +115,8 @@ class RawCohort:
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
         flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         fd = os.open(path, flags)
-        with os.fdopen(fd, "rb") as handle:
+        # Avoid stale BufferedReader bytes when the same descriptor is rehashed.
+        with os.fdopen(fd, "rb", buffering=0) as handle:
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 raise ValueError("cohort descriptor is not a regular file")
             self._verify(handle, pin)
