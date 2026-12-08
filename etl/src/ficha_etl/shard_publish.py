@@ -198,6 +198,7 @@ def _reconcile_catalog_absent(
     fetch_meta: RemoteMetaFetch,
     fetch_direct: DirectArtifactFetch,
     geometry=PUBLIC_COMPANIES_GEOMETRY,
+    opt_in_v11: bool = False,
 ) -> ShardReuseVerdict | None:
     """Resolve ``ABSENT`` do catálogo contra o objeto real sem escrever nada.
 
@@ -207,6 +208,8 @@ def _reconcile_catalog_absent(
     de ``REUSABLE`` é uma ambiguidade/divergência que bloqueia o PUT.
     """
     name = geometry.shard_name(prefix)
+    if opt_in_v11:
+        name = f"wire-1.1/{name}"
     direct = fetch_direct(name)
     if direct is None:
         return None
@@ -218,6 +221,7 @@ def _reconcile_catalog_absent(
         projected,
         geometry=geometry,
         fetch_meta=fetch_meta,
+        opt_in_v11=opt_in_v11,
     )
     if verdict.state is not ShardReuseState.REUSABLE:
         raise ShardPublishError(

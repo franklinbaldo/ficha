@@ -136,10 +136,13 @@ def classify_remote_shard(
     *,
     geometry: ShardGeometry = PUBLIC_COMPANIES_GEOMETRY,
     fetch_meta: RemoteMetaFetch,
+    opt_in_v11: bool = False,
 ) -> ShardReuseVerdict:
     """Classifica um shard remoto sem jamais transformar ambiguidade em skip."""
     prefix = geometry.validate_prefix(prefix)
     name = geometry.shard_name(prefix)
+    if opt_in_v11:
+        name = f"wire-1.1/{name}"
 
     if metadata is None:
         return ShardReuseVerdict(name, ShardReuseState.UNKNOWN, "metadata indisponível")

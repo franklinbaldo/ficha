@@ -71,6 +71,17 @@ def _validate_session(session: ShardPackSession) -> None:
         )
 
 
+def _require_opt_in_v11_session(session: ShardPackSession) -> None:
+    if (
+        getattr(session, "wire_version", None) != "1.1.0"
+        or getattr(session, "shard_by", None) != "cnpj_base_prefix_or_base36_mod_100_v1"
+    ):
+        raise ShardPublishError(
+            "opt-in wire-1.1 requires Protobuf 1.1.0 "
+            "and cnpj_base_prefix_or_base36_mod_100_v1"
+        )
+
+
 def _direct_fetcher(
     session: ShardPackSession,
     fetch_direct: DirectArtifactFetch | None,
@@ -102,6 +113,8 @@ def _classify(
     expected,
     metadata: dict,
     fetch_meta: RemoteMetaFetch,
+    *,
+    opt_in_v11: bool = False,
 ):
     return classify_remote_shard(
         prefix,
@@ -109,6 +122,7 @@ def _classify(
         metadata,
         geometry=session.geometry,
         fetch_meta=fetch_meta,
+        opt_in_v11=opt_in_v11,
     )
 
 
@@ -119,11 +133,12 @@ def _verify_from_metadata(
     pinned_inputs: Mapping[str, str],
     metadata: dict,
     fetch_meta: RemoteMetaFetch,
+    opt_in_v11: bool = False,
 ) -> ShardTransferResult:
     prefix = session.geometry.validate_prefix(prefix)
     expected = session.materialization_spec(prefix, input_sha1s=pinned_inputs)
     expected_id = expected.materialization_id()
-    verdict = _classify(session, prefix, expected, metadata, fetch_meta)
+    verdict = _classify(session, prefix, expected, metadata, fetch_meta, opt_in_v11=opt_in_v11)
     if verdict.state is ShardReuseState.REUSABLE:
         return _result_from_verified(prefix, expected_id, verdict)
     if verdict.state is ShardReuseState.ABSENT:
@@ -165,9 +180,12 @@ def _validate_prepared(
     prepared: PreparedShard,
     *,
     pinned_inputs: Mapping[str, str],
+    opt_in_v11: bool = False,
 ) -> tuple[str, object, LocalIdentity]:
     prefix = session.geometry.validate_prefix(prepared.prefix)
     expected_name = session.geometry.shard_name(prefix)
+    if opt_in_v11:
+        expected_name = f"wire-1.1/{expected_name}"
     if prepared.name != expected_name:
         raise ShardPublishError(f"prepared name {prepared.name!r} != {expected_name!r}")
     expected = session.materialization_spec(prefix, input_sha1s=pinned_inputs)
@@ -205,9 +223,8 @@ def plan_opt_in_v11_shard(
     """Plan a versioned Protobuf 1.1 artifact from verified LOCAL bytes.
 
     This is deliberately not a submitter. It performs no network I/O and
-    exposes no upload callback. The legacy submitters must continue refusing
-    1.1 sessions before touching any remote object. A separate fail-closed
-    versioned publisher is needed before this plan may be uploaded.
+    exposes no upload callback. The legacy submitters continue refusing 1.1
+    sessions. Only the explicit opt-in prepared submitter accepts this plan.
     """
     _validate_session(session)
     if (
@@ -239,6 +256,7 @@ def submit_prepared_shard(
     fetch_meta: RemoteMetaFetch,
     upload: Callable[[str, BinaryIO], None],
     fetch_direct: DirectArtifactFetch | None = None,
+    opt_in_v11: bool = False,
 ) -> ShardTransferResult:
     """Submete exatamente os bytes já registrados no recibo de produção.
 
@@ -246,14 +264,19 @@ def submit_prepared_shard(
     quando ``size + sha1`` também forem idênticos ao recibo. A identidade
     esperada nunca é aprendida do remoto e nenhum estado ambíguo autoriza PUT.
     """
-    require_legacy_shard_upload_contract(session)
+    if opt_in_v11:
+        _require_opt_in_v11_session(session)
+    else:
+        require_legacy_shard_upload_contract(session)
     _validate_session(session)
-    prefix, expected, _local = _validate_prepared(session, prepared, pinned_inputs=pinned_inputs)
+    prefix, expected, _local = _validate_prepared(
+        session, prepared, pinned_inputs=pinned_inputs, opt_in_v11=opt_in_v11
+    )
     expected_id = expected.materialization_id()
     fetch_direct = _direct_fetcher(session, fetch_direct)
 
     metadata = _metadata_still_matches(pinned_inputs, fetch_metadata)
-    verdict = _classify(session, prefix, expected, metadata, fetch_meta)
+    verdict = _classify(session, prefix, expected, metadata, fetch_meta, opt_in_v11=opt_in_v11)
     if verdict.state is ShardReuseState.REUSABLE:
         _require_same_bytes(verdict.name, verdict, prepared)
         return _result_from_verified(prefix, expected_id, verdict)
@@ -267,6 +290,7 @@ def submit_prepared_shard(
         fetch_meta=fetch_meta,
         fetch_direct=fetch_direct,
         geometry=session.geometry,
+        opt_in_v11=opt_in_v11,
     )
     if direct is not None:
         _require_same_bytes(direct.name, direct, prepared)
@@ -297,7 +321,9 @@ def submit_prepared_shard(
         # Preflight final imediatamente antes do PUT: outro job pode ter criado o
         # nome enquanto este shard era materializado/persistido como artifact.
         pre_upload_metadata = _metadata_still_matches(pinned_inputs, fetch_metadata)
-        pre_upload = _classify(session, prefix, expected, pre_upload_metadata, fetch_meta)
+        pre_upload = _classify(
+            session, prefix, expected, pre_upload_metadata, fetch_meta, opt_in_v11=opt_in_v11
+        )
         if pre_upload.state is ShardReuseState.REUSABLE:
             _require_same_bytes(pre_upload.name, pre_upload, prepared)
             return _result_from_verified(prefix, expected_id, pre_upload)
@@ -313,6 +339,7 @@ def submit_prepared_shard(
             fetch_meta=fetch_meta,
             fetch_direct=fetch_direct,
             geometry=session.geometry,
+            opt_in_v11=opt_in_v11,
         )
         if direct_before_put is not None:
             _require_same_bytes(direct_before_put.name, direct_before_put, prepared)
@@ -414,9 +441,12 @@ def verify_one_shard(
     pinned_inputs: Mapping[str, str],
     fetch_metadata: MetadataFetch,
     fetch_meta: RemoteMetaFetch,
+    opt_in_v11: bool = False,
 ) -> ShardTransferResult:
     """Verifica um checkpoint somente pelo contrato observável do IA."""
     _validate_session(session)
+    if opt_in_v11:
+        _require_opt_in_v11_session(session)
     metadata = _metadata_still_matches(pinned_inputs, fetch_metadata)
     return _verify_from_metadata(
         session,
@@ -424,6 +454,7 @@ def verify_one_shard(
         pinned_inputs=pinned_inputs,
         metadata=metadata,
         fetch_meta=fetch_meta,
+        opt_in_v11=opt_in_v11,
     )
 
 
@@ -433,9 +464,12 @@ def verify_all_shards(
     pinned_inputs: Mapping[str, str],
     fetch_metadata: MetadataFetch,
     fetch_meta: RemoteMetaFetch,
+    opt_in_v11: bool = False,
 ) -> tuple[ShardTransferResult, ...]:
     """Verifica toda a geometria pública com uma única leitura do catálogo IA."""
     _validate_session(session)
+    if opt_in_v11:
+        _require_opt_in_v11_session(session)
     metadata = _metadata_still_matches(pinned_inputs, fetch_metadata)
 
     results: list[ShardTransferResult] = []
@@ -448,6 +482,7 @@ def verify_all_shards(
                 pinned_inputs=pinned_inputs,
                 metadata=metadata,
                 fetch_meta=fetch_meta,
+                opt_in_v11=opt_in_v11,
             )
         except ShardPublishError as exc:
             problems.append(str(exc))
