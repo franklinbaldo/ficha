@@ -453,9 +453,8 @@ def test_last_staged_source_failure_precedes_reserve(setup, monkeypatch, failure
                         limit = resource.getrlimit(resource.RLIMIT_NOFILE)
                         held = []
                         try:
-                            resource.setrlimit(
-                                resource.RLIMIT_NOFILE, (min(128, limit[0]), limit[1])
-                            )
+                            cap = 128 if limit[0] == resource.RLIM_INFINITY else min(128, limit[0])
+                            resource.setrlimit(resource.RLIMIT_NOFILE, (cap, limit[1]))
                             while True:
                                 try:
                                     held.append(native_open(os.devnull, os.O_RDONLY))
