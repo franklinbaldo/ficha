@@ -105,7 +105,6 @@ def extract_all(
     inventory = list(canonical_inventory())
 
     # ── Download em paralelo ────────────────────────────────────────────────
-    log.info("downloading %d ZIPs in parallel (4 workers)...", len(inventory))
     t_dl = time.monotonic()
     zip_paths = {}
     if cohort is not None:
@@ -114,11 +113,15 @@ def extract_all(
     else:
         if chain is None:
             raise ValueError("extract requires a fetcher chain or raw cohort")
+        log.info("downloading %d ZIPs in parallel (4 workers)...", len(inventory))
         zip_paths = chain.get_all_parallel(
             [spec.name for spec in inventory],
             workers=4,
         )
-    log.info("all ZIPs downloaded in %.0fs", time.monotonic() - t_dl)
+    if cohort is None:
+        log.info("all ZIPs downloaded in %.0fs", time.monotonic() - t_dl)
+    else:
+        log.info("extracting %d pinned ZIPs from local cohort", len(inventory))
 
     # ── Extração sequencial (I/O local, rápido) ─────────────────────────────
     total = len(inventory)
@@ -2145,7 +2148,7 @@ def transform_snapshot(
                 extract_dir,
                 progress=progress,
                 reject_empty_estabelecimentos=reject_empty_estabelecimentos,
-                cohort=cohort,
+                **({"cohort": cohort} if cohort is not None else {}),
             )
             _mh_extract.bytes_read = sum(
                 ef.csv_path.stat().st_size for ef in extracted if ef.csv_path.exists()
