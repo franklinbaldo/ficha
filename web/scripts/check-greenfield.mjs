@@ -286,6 +286,26 @@ try {
       view.checks.push({page:'historia',snapshots:await page.locator('.timeline-item').count()});
       await page.screenshot({path:out+'/greenfield-historia-'+viewport.name+'.png',fullPage:true});
 
+      if(viewport.name==='mobile') {
+        const url=base+'historia/?cnpj=33000167000101&de=&ate=banana#teste';
+        let gets=0;
+        page.on('request',r=>{if(r.url().includes('archive.org/'))gets++;});
+        await page.goto(url,{waitUntil:'domcontentloaded'});
+        await page.locator('#historia-inicio option[value="2026-06"]').waitFor({state:'attached'});
+        const from=page.locator('#historia-inicio'),to=page.locator('#historia-fim');
+        assert.equal(await from.inputValue(),'');
+        assert.equal(await to.inputValue(),'');
+        assert.match(await page.locator('#historia-estado').textContent(),/inválida, ambígua/);
+        await page.locator('#historia-enviar').click();
+        assert.equal(page.url(),url);
+        await from.selectOption('2026-06');
+        await page.locator('#historia-enviar').click();
+        assert.equal(await to.inputValue(),'');
+        assert.equal(await page.locator('#historia-resultado').textContent(),'');
+        assert.equal(gets,0);
+        view.checks.push({page:'historia-explicit-invalid',archiveGets:gets});
+      }
+
       await page.goto(base+'empresa/',{waitUntil:'domcontentloaded'});
       await page.waitForFunction(()=>document.querySelectorAll('#empresa-competencia option').length>0);
       await page.locator('#empresa-cnpj').fill('123');
