@@ -269,3 +269,25 @@ def test_snapshot_checks_sha256_independently_of_initial_check(tmp_path, monkeyp
     monkeypatch.setattr(p.ia, "upload", forbidden)
     with pytest.raises(p.OutputPublishError, match="local bytes changed during upload snapshot"):
         _run(tmp_path, desc, metadata=lambda: _catalog(desc), head=lambda _: 404)
+
+
+@pytest.mark.parametrize("name", ["cnpjs.parquet", "lookups/cnaes.parquet"])
+@pytest.mark.parametrize("appears_on_second_probe", [False, True])
+def test_head_probes_actual_upload_target(tmp_path, monkeypatch, name, appears_on_second_probe):
+    desc, _ = _fixtures(tmp_path)
+    uploads = []
+    observed = []
+    monkeypatch.setattr(p.ia, "upload", lambda *args, **kwargs: uploads.append((args, kwargs)))
+    expected_url = f"{p.item_root('2026-06')}/{name}"
+
+    def head(url):
+        observed.append(url)
+        if url != expected_url:
+            return 404  # A different object is absent; the upload target is not.
+        return 404 if appears_on_second_probe and len(observed) == 1 else 200
+
+    with pytest.raises(p.OutputPublishError, match="ambiguous"):
+        _run(tmp_path, desc, metadata=lambda: _catalog(desc, missing=(name,)), head=head)
+
+    assert observed == [expected_url] * (2 if appears_on_second_probe else 1)
+    assert uploads == []

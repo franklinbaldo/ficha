@@ -25,7 +25,7 @@ from pathlib import Path
 import httpx
 import internetarchive as ia
 
-from .mirror import item_id
+from .mirror import item_id, item_root
 from .remote_reuse import fetch_item_metadata
 from .sources import is_valid_month
 
@@ -171,6 +171,7 @@ def classify_output_upload(
     metadata: dict | None,
     *,
     head_status: HeadStatus,
+    month: str | None = None,
 ) -> OutputUploadPlan:
     """Classifica uma fotografia remota sem fazer escrita."""
     entries = descriptor_file_entries(descriptor)
@@ -220,7 +221,10 @@ def classify_output_upload(
                 )
             continue
 
-        status = head_status(str(expected.get("url", "")))
+        # Probe the same month/name targeted by ia.upload, not a URL supplied
+        # by the descriptor (which may name a different remote object).
+        target_month = month if month is not None else descriptor.get("date")
+        status = head_status(f"{item_root(target_month)}/{name}")
         if status == 404:
             upload.append(name)
         elif status == 200 or status in _TRANSIENT_HEAD:
@@ -246,6 +250,7 @@ def wait_for_safe_output_plan(
     attempts: int = 30,
     interval_s: float = 10.0,
     sleep: Sleep = time.sleep,
+    month: str | None = None,
 ) -> OutputUploadPlan:
     if attempts < 1:
         raise ValueError("attempts must be >= 1")
@@ -255,6 +260,7 @@ def wait_for_safe_output_plan(
             descriptor,
             fetch_metadata(),
             head_status=head_status,
+            month=month,
         )
         if plan.mismatches:
             raise OutputPublishError(
@@ -300,6 +306,7 @@ def submit_outputs_fail_closed(
         head_status=head_status,
         attempts=attempts,
         interval_s=interval_s,
+        month=month,
     )
     if not plan.upload:
         return plan
@@ -350,6 +357,7 @@ def submit_outputs_fail_closed(
             head_status=head_status,
             attempts=attempts,
             interval_s=interval_s,
+            month=month,
         )
         extra = set(plan.upload) - set(frozen)
         if extra:
