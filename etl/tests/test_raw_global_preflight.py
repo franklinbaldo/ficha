@@ -451,7 +451,8 @@ def test_optimized_python_replays_zip37_local_guard(tmp_path):
     require_replay(report, [(Path(source).name, node, status) for node, status in cases])
 
 
-def test_preflight_cohort_extracts_same_37_without_refetch(monkeypatch, tmp_path):
+@pytest.mark.parametrize("mode", ["a", "b"])
+def test_preflight_cohort_extracts_same_37_without_refetch(monkeypatch, tmp_path, mode):
     """Connect real HTTP staging to local extraction without a second fetch."""
     from ficha_etl import transform
     from ficha_etl.raw_cohort import RawCohort
@@ -469,7 +470,9 @@ def test_preflight_cohort_extracts_same_37_without_refetch(monkeypatch, tmp_path
             specs, "2026-07", "fake-token", root, synthetic_transport=seen["transport"]
         )
         cohort = RawCohort.from_staged("2026-07", "synthetic-run", root, staged)
-        results = transform.extract_all("2026-07", None, tmp_path / "extracted", cohort=cohort)
+        results = transform.extract_all(
+            "2026-07", None, tmp_path / "extracted", cohort=cohort, admission_mode=mode
+        )
         _equal([item.zip_name for item in results], [spec.name for spec in specs])
         for index, (item, pin) in enumerate(zip(results, cohort.pins, strict=True)):
             _equal(item.csv_path.read_bytes(), f"DATA-{index:02d}".encode())

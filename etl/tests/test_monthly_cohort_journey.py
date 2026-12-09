@@ -117,6 +117,7 @@ def _assert_dry_run_relations(out, payload):
     assert expected_counts["raizes"] == expected_counts["socios"] == 2
 
 
+@pytest.mark.parametrize("admission_mode", ["a", "b"])
 @pytest.mark.parametrize(
     "mode",
     [
@@ -136,7 +137,9 @@ def _assert_dry_run_relations(out, payload):
         "authorize-pending-swap",
     ],
 )
-def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypatch, mode):
+def test_produce_returns_same_pins_for_transport_and_readback(
+    tmp_path, monkeypatch, mode, admission_mode
+):
     monkeypatch.delenv("GITHUB_RUN_ID", raising=False)
     monkeypatch.delenv("GITHUB_RUN_ATTEMPT", raising=False)
     monkeypatch.setenv("FICHA_SOURCE_RUN_ID", "test:run:7")
@@ -180,10 +183,15 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
     def transform(month, **kwargs):
         cohort = kwargs["cohort"]
         transformed.append(cohort)
+        assert kwargs.get("admission_mode", "a") == admission_mode
         if mode == "dry-run-v11":
             return real_transform(month, **kwargs)
         files = cli.transform.extract_all(
-            month, None, kwargs["cache_dir"] / "extract", cohort=cohort
+            month,
+            None,
+            kwargs["cache_dir"] / "extract",
+            cohort=cohort,
+            admission_mode=kwargs.get("admission_mode", "a"),
         )
         assert kwargs["cache_dir"] == root / "scratch"
         assert len(files) == 37
@@ -307,8 +315,22 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         produce_argv.append("--no-verify")
     if opt_in:
         produce_argv.append("--opt-in-v11")
+    if admission_mode == "b":
+        produce_argv.extend(["--admission-mode", "b"])
     args = cli.build_parser().parse_args(produce_argv)
     if mode == "dry-run-v11":
+        # Observe the actual B extractor, not only the forwarded CLI argument.
+        admission_b_calls = []
+        real_admission_b = cli.transform.zip_admission.extract_admitted_zip
+
+        def observe_admission_b(zip_path, dest_dir, *, budget):
+            result = real_admission_b(zip_path, dest_dir, budget=budget)
+            admission_b_calls.append((dest_dir.name, budget))
+            return result
+
+        monkeypatch.setattr(
+            cli.transform.zip_admission, "extract_admitted_zip", observe_admission_b
+        )
         # A dry-run must not enter the raw consumer, readback or authorization route.
         monkeypatch.setattr(monthly_cohort_job, "produce_and_observe", forbid)
         monkeypatch.setattr(monthly_cohort_job, "produce_and_authorize", forbid)
@@ -319,6 +341,15 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         assert acquired == ["2026-07"]
         assert len(transformed) == 1
         assert len(transformed[0].pins) == 37
+        if admission_mode == "a":
+            assert not admission_b_calls
+        else:
+            assert sorted(name for name, _ in admission_b_calls) == sorted(
+                pin.name for pin in transformed[0].pins
+            )
+            budget = admission_b_calls[0][1]
+            assert all(seen is budget for _, seen in admission_b_calls)
+            assert budget.members == len(transformed[0].pins)
         assert not mirror and not reads and not confirmations and not admitted
         assert not checkpoint.exists()
         assert not (tmp_path / "observation.json").exists()
@@ -335,7 +366,15 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         canonical = json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()
         assert hashlib.sha256(canonical).hexdigest() == transformed[0].identity
         _assert_dry_run_relations(out, payload)
-        assert_dry_run_shard(out, payload, tmp_path / "shards", _DRY_ROOTS, _DRY_ORDERS, _DRY_DVS)
+        assert_dry_run_shard(
+            out,
+            payload,
+            tmp_path / "shards",
+            _DRY_ROOTS,
+            _DRY_ORDERS,
+            _DRY_DVS,
+            admission_mode=admission_mode,
+        )
         gate_path = out.parent / "evidence" / "monthly-estabelecimento-key-gate.json"
         gate = json.loads(gate_path.read_bytes())
         assert gate["status"] == "ok"

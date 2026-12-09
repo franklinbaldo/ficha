@@ -389,6 +389,9 @@ def command_produce(
 ) -> RawCohort | None:
     """Produce locally and return the same pins for a subsequent in-process consumer."""
     month = _require_month(args.month)
+    admission_mode = getattr(args, "admission_mode", "a")
+    if admission_mode not in ("a", "b"):
+        raise ValueError(f"unknown ZIP admission mode: {admission_mode!r}")
     # Reject an incompatible wire contract before the first remote write.
     # The strict local transform must also finish before any raw ZIP PUT.
     if getattr(args, "opt_in_v11", False):
@@ -454,6 +457,7 @@ def command_produce(
         verify=not args.no_verify,
         verify_sample_size=args.verify_sample_size,
         reject_empty_estabelecimentos=True,
+        **({"admission_mode": admission_mode} if admission_mode != "a" else {}),
         **({"cohort": cohort} if cohort is not None else {}),
     )
 
@@ -900,6 +904,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--descriptor", required=True)
     p.add_argument("--no-verify", action="store_true")
     p.add_argument("--verify-sample-size", type=int, default=1000)
+    p.add_argument(
+        "--admission-mode",
+        choices=("a", "b"),
+        default="a",
+        help="ZIP admission: a (default) or b (experimental pilot)",
+    )
     p.add_argument("--skip-raw-upload", action="store_true")
     p.add_argument(
         "--raw-cohort-dir",

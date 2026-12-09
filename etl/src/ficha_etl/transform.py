@@ -28,7 +28,7 @@ from rich.progress import Progress
 
 from . import fetcher as fetcher_mod
 from . import metrics as metrics_mod
-from . import registry
+from . import registry, zip_admission
 from .progress import make_progress
 from .raw_cohort import RawCohort
 from .sources import FileKind, canonical_inventory, is_valid_month
@@ -86,6 +86,7 @@ def extract_all(
     progress: Progress | None = None,
     reject_empty_estabelecimentos: bool = False,
     cohort: RawCohort | None = None,
+    admission_mode: str = "a",
 ) -> list[ExtractedFile]:
     """Resolve cada ZIP via chain, extrai pra `extract_dir/{kind}/{spec.name}/`.
 
@@ -102,6 +103,9 @@ def extract_all(
     """
     if not is_valid_month(month):
         raise ValueError(f"month must be YYYY-MM, got {month!r}")
+    if admission_mode not in ("a", "b"):
+        raise ValueError(f"unknown ZIP admission mode: {admission_mode!r}")
+    budget = zip_admission.AdmissionBudget() if admission_mode == "b" else None
     inventory = list(canonical_inventory())
 
     # ── Download em paralelo ────────────────────────────────────────────────
@@ -140,10 +144,20 @@ def extract_all(
             # DuckDB reads it, silently duplicating the later part instead.
             kind_dir = extract_dir / spec.kind / spec.name
             if cohort is None:
-                extracted = extract_zip(zip_paths[spec.name], kind_dir)
+                if budget is None:
+                    extracted = extract_zip(zip_paths[spec.name], kind_dir)
+                else:
+                    extracted = zip_admission.extract_admitted_zip(
+                        zip_paths[spec.name], kind_dir, budget=budget
+                    )
             else:
                 with cohort.open_verified(spec.name) as handle:
-                    extracted = extract_zip(handle, kind_dir)
+                    if budget is None:
+                        extracted = extract_zip(handle, kind_dir)
+                    else:
+                        extracted = zip_admission.extract_admitted_zip(
+                            handle, kind_dir, budget=budget
+                        )
             files = [p for p in extracted if p.is_file()]
             if not files:
                 raise RuntimeError(f"zip {spec.name!r} contained no files")
@@ -2106,12 +2120,16 @@ def transform_snapshot(
     reject_empty_estabelecimentos: bool = False,
     progress: Progress | None = None,
     cohort: RawCohort | None = None,
+    admission_mode: str = "a",
 ) -> None:
     """Orquestrador: resolve → extract → load → write outputs.
 
     Se `verify=True`, roda `assert_roundtrip` após escrever `cnpjs.parquet`
     como gate de qualidade (ADR 0009): falha se campos amostrados do
     Parquet não baterem com os dados originais já carregados no DuckDB.
+
+    `admission_mode`: A remains the default; B is an explicit offline pilot.
+    B isolates extraction attempts, not simultaneous transforms sharing a DB/output.
 
     `progress`: barra de progresso já iniciada (rich) pra reusar entre
     `_cmd_run`'s outer stages e as 4 fases internas; se omitido, cria (e
@@ -2120,12 +2138,15 @@ def transform_snapshot(
     if not is_valid_month(month):
         raise ValueError(f"month must be YYYY-MM, got {month!r}")
 
+    if admission_mode not in ("a", "b"):
+        raise ValueError(f"unknown ZIP admission mode: {admission_mode!r}")
     if cohort is not None:
         if cohort.month != month or chain is not None:
             raise ValueError("cohort requires matching month and no fetcher chain")
     else:
         chain = chain or fetcher_mod.default_chain(month, cache_dir=cache_dir)
     extract_dir = cache_dir / month / "extracted"
+    scratch = None
 
     # Fase 0 (RFC 0001 §16/19): baseline de observabilidade -- SEM mudança
     # de comportamento nos dados produzidos. `recorder` só mede; nada aqui
@@ -2146,6 +2167,13 @@ def transform_snapshot(
     con: duckdb.DuckDBPyConnection | None = None
     db_path = cache_dir / month / "transform.duckdb"
     try:
+        # A pinned cohort and B both require attempt-owned CSVs.
+        if cohort is not None or admission_mode == "b":
+            extract_dir.parent.mkdir(parents=True, exist_ok=True)
+            scratch = tempfile.TemporaryDirectory(
+                prefix=f"extracted-{admission_mode}-", dir=extract_dir.parent
+            )
+            extract_dir = Path(scratch.name)
         t_total = time.monotonic()
         log.info("=== PHASE 1/4: extract 37 ZIPs for %s ===", month)
         t0 = time.monotonic()
@@ -2156,6 +2184,7 @@ def transform_snapshot(
                 extract_dir,
                 progress=progress,
                 reject_empty_estabelecimentos=reject_empty_estabelecimentos,
+                admission_mode=admission_mode,
                 **({"cohort": cohort} if cohort is not None else {}),
             )
             _mh_extract.bytes_read = sum(
@@ -2518,12 +2547,16 @@ def transform_snapshot(
 
         log.info("transform_snapshot total: %.0fs", time.monotonic() - t_total)
     finally:
-        recorder.write_json(cache_dir / month / "metrics" / "transform_metrics.json")
-        if con is not None:
-            con.close()
-            db_path.unlink(missing_ok=True)
-        if owns_progress:
-            progress.stop()
+        try:
+            recorder.write_json(cache_dir / month / "metrics" / "transform_metrics.json")
+            if con is not None:
+                con.close()
+                db_path.unlink(missing_ok=True)
+            if owns_progress:
+                progress.stop()
+        finally:
+            if scratch is not None:
+                scratch.cleanup()
 
 
 # -----------------------------------------------------------------------------

@@ -65,21 +65,27 @@ def test_persistent_mutation_during_consumption(tmp_path, staged):
             stream.write(b"changed")
 
 
-def test_real_extract_all_uses_pins(tmp_path, staged):
+@pytest.mark.parametrize("mode", ["a", "b"])
+def test_real_extract_all_uses_pins(tmp_path, staged, mode):
     from ficha_etl.transform import extract_all
 
     cohort = RawCohort.from_staged("2026-08", "run-a", tmp_path, staged)
-    results = extract_all("2026-08", None, tmp_path / "extracted", cohort=cohort)
+    results = extract_all(
+        "2026-08", None, tmp_path / "extracted", cohort=cohort, admission_mode=mode
+    )
     assert len(results) == 37
     assert {item.zip_name: item.csv_path.read_text() for item in results} == {
         pin.name: pin.name for pin in cohort.pins
     }
     with pytest.raises(ValueError, match="matching month"):
-        extract_all("2026-07", None, tmp_path / "other", cohort=cohort)
+        extract_all("2026-07", None, tmp_path / "other", cohort=cohort, admission_mode=mode)
 
 
+@pytest.mark.parametrize("mode", ["a", "b"])
 @pytest.mark.parametrize("when", ["before_last", "after_last"])
-def test_transform_stops_before_load_on_late_cohort_mutation(tmp_path, staged, monkeypatch, when):
+def test_transform_stops_before_load_on_late_cohort_mutation(
+    tmp_path, staged, monkeypatch, when, mode
+):
     from ficha_etl import transform
 
     cohort = RawCohort.from_staged("2026-08", "run-a", tmp_path, staged)
@@ -87,11 +93,13 @@ def test_transform_stops_before_load_on_late_cohort_mutation(tmp_path, staged, m
     path = staged[last.name][0]
     original = path.read_bytes()
     mutated = bytes([original[0] ^ 1]) + original[1:]
-    real_extract = transform.extract_zip
+    real_extract = (
+        transform.extract_zip if mode == "a" else transform.zip_admission.extract_admitted_zip
+    )
     extracted = []
 
-    def extract_and_mutate(handle, dest_dir):
-        result = real_extract(handle, dest_dir)
+    def extract_and_mutate(handle, dest_dir, **kwargs):
+        result = real_extract(handle, dest_dir, **kwargs)
         extracted.append(dest_dir.name)
         if when == "after_last" and dest_dir.name == last.name:
             path.write_bytes(mutated)
@@ -100,24 +108,56 @@ def test_transform_stops_before_load_on_late_cohort_mutation(tmp_path, staged, m
     def unexpected(*args, **kwargs):
         pytest.fail("must not fetch again or start DuckDB on rejected cohort")
 
-    monkeypatch.setattr(transform, "extract_zip", extract_and_mutate)
+    if mode == "a":
+        monkeypatch.setattr(transform, "extract_zip", extract_and_mutate)
+    else:
+        monkeypatch.setattr(transform.zip_admission, "extract_admitted_zip", extract_and_mutate)
     monkeypatch.setattr(transform.fetcher_mod, "default_chain", unexpected)
     monkeypatch.setattr(transform.duckdb, "connect", unexpected)
     if when == "before_last":
         path.write_bytes(mutated)
 
     output = tmp_path / "output"
+    cache = tmp_path / "cache"
+    neighbor = cache / cohort.month / "extracted-neighbor" / "data.csv"
+    neighbor.parent.mkdir(parents=True)
+    neighbor.write_bytes(b"untouched")
     with pytest.raises(ValueError, match="cohort digest changed"):
         transform.transform_snapshot(
             "2026-08",
-            cache_dir=tmp_path / "cache",
+            cache_dir=cache,
             output_dir=output,
             cohort=cohort,
+            admission_mode=mode,
         )
 
     expected = cohort.pins[:-1] if when == "before_last" else cohort.pins
     assert extracted == [pin.name for pin in expected]
     assert not output.exists()
+    assert list(cache.rglob("data.csv")) == [neighbor]
+    assert neighbor.read_bytes() == b"untouched"
+
+
+def test_cohort_b_cumulative_budget(tmp_path, staged, monkeypatch):
+    from ficha_etl import raw_preflight, transform
+
+    cohort = RawCohort.from_staged("2026-08", "run-a", tmp_path, staged)
+    monkeypatch.setattr(raw_preflight, "_MAX_RAW_MEMBERS", 36)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("must not fetch or load after rejected cohort")
+
+    monkeypatch.setattr(transform.fetcher_mod, "default_chain", unexpected)
+    monkeypatch.setattr(transform.duckdb, "connect", unexpected)
+    cache = tmp_path / "cache"
+    output = tmp_path / "output"
+    with pytest.raises(RuntimeError, match="invalid ZIP member count"):
+        transform.transform_snapshot(
+            cohort.month, cache_dir=cache, output_dir=output, cohort=cohort, admission_mode="b"
+        )
+    assert not output.exists()
+    assert not list(cache.rglob("data.csv"))
+    assert len(list(tmp_path.glob("*.zip"))) == 37
 
 
 def test_staged_parent_with_dotdot(tmp_path, staged):
