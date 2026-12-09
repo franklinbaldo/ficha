@@ -148,6 +148,7 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
     monkeypatch.setattr(cli, "_require_secret", forbid)
     monkeypatch.setattr(cli.upload, "stream_raw_zips_to_ia", forbid)
     monkeypatch.setattr(cli, "run_monthly_gate", lambda *args: None)
+
     def build_descriptor(*args):
         result = {
             "date": "2026-07",
@@ -162,28 +163,26 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
             },
         }
         if opt_in:
-            result["files"]["lookups"]["url"] = (
-                "https://archive.org/download/ficha-2026-07/lookups.json"
-            )
+            result["files"]["lookups"]["url"] = "https://archive.org/download/ficha-2026-07/lookups.json"
         return result
 
     monkeypatch.setattr(cli, "build_production_descriptor", build_descriptor)
-    args = cli.build_parser().parse_args(
-        [
-            "produce",
-            "--month",
-            "2026-07",
-            "--output-dir",
-            str(out),
-            "--descriptor",
-            str(descriptor),
-            "--raw-cohort-dir",
-            str(root),
-            "--skip-raw-upload",
-            "--no-verify",
-        ]
-        + (["--opt-in-v11"] if opt_in else [])
-    )
+    produce_argv = [
+        "produce",
+        "--month",
+        "2026-07",
+        "--output-dir",
+        str(out),
+        "--descriptor",
+        str(descriptor),
+        "--raw-cohort-dir",
+        str(root),
+        "--skip-raw-upload",
+        "--no-verify",
+    ]
+    if opt_in:
+        produce_argv.append("--opt-in-v11")
+    args = cli.build_parser().parse_args(produce_argv)
     if mode.startswith("authorize"):
 
         class Authority:
@@ -275,6 +274,53 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
                         m.setattr(cli, "_require_secret", lambda name: "synthetic")
                         assert cli.main(argv, custody_authority=authority) == 0
                         assert len(submitted) == 1
+                        if opt_in:
+                            receipt = tmp_path / "receipt-00.json"
+                            receipt.write_text(
+                                json.dumps(
+                                    {
+                                        "month": "2026-07",
+                                        "prefix": "00",
+                                        "name": "wire-1.1/companies-00.zip",
+                                        "size": 1,
+                                        "sha1": "2" * 40,
+                                        "materialization_id": "a" * 64,
+                                    }
+                                )
+                            )
+                            shard_argv = [
+                                "submit-shard",
+                                "--opt-in-v11",
+                                "--month",
+                                "2026-07",
+                                "--descriptor",
+                                str(authorized),
+                                "--custody-dir",
+                                str(tmp_path),
+                                "--prefix",
+                                "00",
+                                "--receipt",
+                                str(receipt),
+                                "--shard-path",
+                                str(tmp_path / "companies-00.zip"),
+                                "--summary",
+                                str(tmp_path / "summary.json"),
+                            ]
+                            shards = []
+
+                            def submit_shard(session, prepared, **kwargs):
+                                assert kwargs["opt_in_v11"] is True
+                                assert prepared.name == "wire-1.1/companies-00.zip"
+                                shards.append(prepared)
+                                return SimpleNamespace(action="mock", **vars(prepared))
+
+                            m.setattr(cli, "_shard_uploader", lambda month: forbid)
+                            m.setattr(cli, "submit_prepared_shard", submit_shard)
+                            with pytest.raises(ValueError, match="authority unavailable"):
+                                cli.main(shard_argv)
+                            assert not shards
+                            assert cli.main(shard_argv, custody_authority=authority) == 0
+                            assert len(shards) == 1
                         m.setenv("GITHUB_RUN_ID", "100")
                         m.setenv("GITHUB_RUN_ATTEMPT", "1")
                         with pytest.raises(ValueError, match="different execution attempt|override"):
@@ -289,7 +335,7 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         assert json.loads(descriptor.read_bytes())["source_attestation"][
             "raw_upload_status"
         ] == "pending"
-        expected_confirmations = {"authorize-refused": 1, "authorize": 3, "authorize-v11": 3}
+        expected_confirmations = {"authorize-refused": 1, "authorize": 3, "authorize-v11": 4}
         assert len(confirmations) == expected_confirmations.get(mode, 2)
         return
     if mode in {"job", "job-readback-change"}:
