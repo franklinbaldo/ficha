@@ -67,6 +67,8 @@ export async function checkExploreStates(browser,base,viewport) {
         // A usable manifest does not authorize substituting an explicitly invalid month.
         assert.deepEqual(await disabled(),[false,true,name==='no-series'],name);
         assert.equal(await date.inputValue(),'');
+        assert.deepEqual(await date.locator('option').allTextContents(),['2026-07','2026-06','Selecione']);
+        assert.match(await state.textContent(),/Referência do manifesto: 2026-06/);
         assert.match(await state.textContent(),/Competência solicitada inválida ou ambígua/);
         assert.equal(await date.getAttribute('aria-invalid'),'true');
         assert.equal(await date.getAttribute('aria-describedby'),'explorar-estado');
@@ -87,6 +89,7 @@ export async function checkExploreStates(browser,base,viewport) {
         assert.equal(await date.getAttribute('aria-describedby'),null);
         assert.deepEqual(await disabled(),[false,false,name==='no-series'],name);
         assert.equal(await state.getAttribute('data-kind'),'info');
+        assert.match(await state.textContent(),/Referência do manifesto: 2026-06/);
         assert.deepEqual(query().getAll('competencia'),['2026-06']);
         assert.equal(query().get('keep'),'1');
         assert.equal(new URL(page.url()).hash,'#secao');

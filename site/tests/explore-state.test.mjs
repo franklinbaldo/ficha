@@ -85,6 +85,9 @@ test('Explorar preserva URL inválida ou ambígua e exige seleção explícita',
       }})});
       assert.deepEqual(disabled(nodes),[false,true,false]);
       assert.equal(nodes[0].value,'');
+      assert.deepEqual(nodes[0].options.map(o=>o.textContent),['2026-07','2026-06','Selecione']);
+      assert.equal(nodes[0].options.at(-1).disabled,true);
+      assert.match(nodes[3].textContent,/Referência do manifesto: 2026-06/);
       assert.equal(nodes[3].dataset.kind,'error');
       assert.match(nodes[3].textContent,/inválida ou ambígua/);
       assert.equal(nodes[0].attributes['aria-invalid'],'true');
@@ -117,6 +120,8 @@ test('Explorar respeita competência histórica válida e referência sem parâm
       await mountExplore(doc,{loadManifest:async()=>fixture()});
       assert.deepEqual(disabled(nodes),[false,false,false]);
       assert.equal(nodes[0].value,date);
+      assert.deepEqual(nodes[0].options.map(o=>o.textContent),['2026-07','2026-06']);
+      assert.match(nodes[3].textContent,/Referência do manifesto: 2026-06/);
       assert.equal(nodes[0].attributes['aria-invalid'],'false');
       assert.equal(nodes[0].attributes['aria-describedby'],undefined);
       assert.equal(nodes[3].dataset.kind,'info');

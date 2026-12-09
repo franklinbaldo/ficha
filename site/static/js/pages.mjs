@@ -306,8 +306,11 @@ export async function mountExplore(doc,{loadManifest=fetchManifest}={}) {
     const valid=requested.length===0 || (requested.length===1 &&
       snaps.some(s=>s.date===requested[0]));
     populateDateSelect(doc,select,manifest,valid ? requested[0] || manifest.current : manifest.current);
+    // Keep the native selected label readable even at 200% text size.
+    for(const item of select.options) item.textContent=item.value;
+    const reference=' Referência do manifesto: '+manifest.current+'.';
     if(!valid){
-      option(doc,select,'','Selecione uma competência');
+      option(doc,select,'','Selecione');
       select.options[select.options.length-1].disabled=true;
       select.value='';
     }
@@ -334,7 +337,7 @@ export async function mountExplore(doc,{loadManifest=fetchManifest}={}) {
       if(updateUrl) setParams({competencia:select.value});
       select.setAttribute('aria-invalid','false');
       select.removeAttribute('aria-describedby');
-      status(state,message);
+      status(state,message+reference);
     };
     const guarded=fn=>()=>{ if(active) { try{fn();}catch(error){fail(error);} } };
     const initial=valid ? paint() : null;
@@ -345,7 +348,7 @@ export async function mountExplore(doc,{loadManifest=fetchManifest}={}) {
       select.setAttribute('aria-invalid','true');
       select.setAttribute('aria-describedby','explorar-estado');
       counter.textContent='Selecione uma competência para explorar os arquivos.';
-      status(state,'Competência solicitada inválida ou ambígua. Selecione uma competência.',true);
+      status(state,'Competência solicitada inválida ou ambígua. Selecione uma competência.'+reference,true);
     }
     select.addEventListener('change',guarded(()=>{
       if(!snaps.some(s=>s.date===select.value)) return;
