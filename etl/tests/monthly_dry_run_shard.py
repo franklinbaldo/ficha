@@ -2,13 +2,16 @@
 
 import hashlib
 import json
+import os
+import shutil
 import zipfile
+from pathlib import Path
 
 from ficha_etl import monthly_sharded as cli
 from ficha_etl.proto.ficha.v1.company_pb2 import Company
 
 
-def assert_dry_run_shard(out, payload, shard_dir, roots, orders, dvs):
+def assert_dry_run_shard(out, payload, shard_dir, roots, orders, dvs, admission_mode="a"):
     pins = cli.materialization_inputs_from_descriptor(payload)
     assert len(pins) == 9
     for name, digest in pins.items():
@@ -79,3 +82,47 @@ def assert_dry_run_shard(out, payload, shard_dir, roots, orders, dvs):
             assert partner.nome_socio_razao_social == f"EMPRESA {roots[1 - i]}"
             partner_id = partner.cnpj_socio_text or f"{partner.cnpj_socio:014d}"
             assert partner_id == roots[1 - i] + "0001" + dvs[1 - i][0]
+
+    export_g634_wire(planned, out / "lookups.json", payload["files"]["lookups"], admission_mode)
+
+
+MEMBERS = ("70/123/456.pb", "AA/123/456.pb")
+
+
+def _pin(body, algorithm):
+    return {"size": len(body), algorithm: hashlib.new(algorithm, body, usedforsecurity=False).hexdigest()}
+
+
+def export_g634_wire(planned, lookup_path, lookup_pin, admission_mode):
+    root = os.environ.get("FICHA_G634_EXPORT")
+    if not root:
+        return
+    if admission_mode not in ("a", "b"):
+        raise ValueError("invalid G634 admission mode")
+    dest = Path(root) / admission_mode
+    dest.mkdir()  # exclusive; never overwrite another execution
+    try:
+        zip_pin = {"size": planned.size, "sha1": planned.sha1}
+        lookup_pin = {"size": lookup_pin["size"], "sha256": lookup_pin["sha256"]}
+        zip_path = dest / "companies-70.zip"
+        shutil.copyfile(planned.path, zip_path)
+        shutil.copyfile(lookup_path, dest / "lookups.json")
+        if _pin(zip_path.read_bytes(), "sha1") != zip_pin:
+            raise ValueError("G634 ZIP differs from producer pin")
+        if _pin((dest / "lookups.json").read_bytes(), "sha256") != lookup_pin:
+            raise ValueError("G634 lookup differs from producer pin")
+        member_pins = {}
+        with zipfile.ZipFile(zip_path) as archive:
+            for name in MEMBERS:
+                body = archive.read(name)
+                if not body:
+                    raise ValueError("empty G634 member")
+                target = dest / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(body)
+                member_pins[name] = _pin(body, "sha256")
+        receipt = {"zip": zip_pin, "lookup": lookup_pin, "members": member_pins}
+        (dest / "pins.json").write_text(json.dumps(receipt), encoding="utf-8")
+    except BaseException:
+        shutil.rmtree(dest)
+        raise
