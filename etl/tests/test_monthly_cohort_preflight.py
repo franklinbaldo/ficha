@@ -90,3 +90,49 @@ def test_artifact_collision_stops_before_production(tmp_path, monkeypatch, name)
         )
     assert not (tmp_path / "pending.json").exists()
     assert not (tmp_path / "authorized.json").exists()
+
+
+@pytest.mark.parametrize(
+    "layout", ["direct", "checkpoint-symlink", "descriptor-symlink", "existing"]
+)
+def test_observation_checkpoint_alias_stops_before_production(tmp_path, monkeypatch, layout):
+    def forbid(*args, **kwargs):
+        pytest.fail("checkpoint alias must stop before production or readback")
+
+    monkeypatch.setattr(job.monthly_sharded, "command_produce", forbid)
+    monkeypatch.setattr(job, "consume_and_observe_descriptor_with_batch", forbid)
+
+    descriptor = tmp_path / "pending.json"
+    checkpoint = tmp_path / "checkpoint.sqlite"
+    if layout in {"direct", "existing"}:
+        checkpoint = descriptor
+        if layout == "existing":
+            descriptor.write_bytes(b"original pending bytes")
+    else:
+        try:
+            if layout == "checkpoint-symlink":
+                checkpoint.symlink_to(descriptor)
+            else:
+                descriptor.symlink_to(checkpoint)
+        except OSError:
+            pytest.skip("symlink creation unavailable")
+
+    before = {
+        p.name: (p.is_symlink(), p.read_bytes() if p.exists() else None)
+        for p in tmp_path.iterdir()
+    }
+    args = Namespace(
+        skip_raw_upload=True,
+        raw_cohort_dir=tmp_path / "raw",
+        descriptor=descriptor,
+    )
+    with httpx.Client(transport=httpx.MockTransport(forbid), trust_env=False) as client:
+        with pytest.raises(ValueError, match="checkpoint aliases pending descriptor"):
+            job.produce_and_observe(args, client=client, checkpoint=checkpoint, consume=forbid)
+
+    after = {
+        p.name: (p.is_symlink(), p.read_bytes() if p.exists() else None)
+        for p in tmp_path.iterdir()
+    }
+    if after != before:
+        pytest.fail("checkpoint alias changed the pending descriptor or created files")

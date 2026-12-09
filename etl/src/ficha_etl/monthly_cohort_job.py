@@ -47,6 +47,8 @@ def produce_and_observe(
     if not args.skip_raw_upload or not getattr(args, "raw_cohort_dir", None):
         raise ValueError("cohort job requires raw_cohort_dir and skip_raw_upload")
     descriptor = Path(args.descriptor)
+    if checkpoint.resolve() == descriptor.resolve():
+        raise ValueError("checkpoint aliases pending descriptor")
     # Reuse readback admission before staging or transforming the 37 ZIPs.
     # The later checks remain necessary because the client is mutable.
     _check_client(client)
