@@ -118,8 +118,7 @@ def test_observation_checkpoint_alias_stops_before_production(tmp_path, monkeypa
             pytest.skip("symlink creation unavailable")
 
     before = {
-        p.name: (p.is_symlink(), p.read_bytes() if p.exists() else None)
-        for p in tmp_path.iterdir()
+        p.name: (p.is_symlink(), p.read_bytes() if p.exists() else None) for p in tmp_path.iterdir()
     }
     args = Namespace(
         skip_raw_upload=True,
@@ -131,8 +130,7 @@ def test_observation_checkpoint_alias_stops_before_production(tmp_path, monkeypa
             job.produce_and_observe(args, client=client, checkpoint=checkpoint, consume=forbid)
 
     after = {
-        p.name: (p.is_symlink(), p.read_bytes() if p.exists() else None)
-        for p in tmp_path.iterdir()
+        p.name: (p.is_symlink(), p.read_bytes() if p.exists() else None) for p in tmp_path.iterdir()
     }
     if after != before:
         pytest.fail("checkpoint alias changed the pending descriptor or created files")
