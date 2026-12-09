@@ -28,7 +28,21 @@ export function planCompanyQuery(input) {
 }
 
 /** Same registration path as web/src/lib/analytical.ts, without a second WASM runtime. */
-export async function attachAnalyticalFiles(db, dataset, duckdb) {
+// Bound only cleanup, never a healthy in-progress query. The caller must
+// discard the engine on rejection (R555), including cleanup timeouts.
+async function closeBounded(resource, label, timeoutMs) {
+  let timer;
+  try {
+    await Promise.race([
+      Promise.resolve().then(() => resource.close()),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('DuckDB: tempo limite ao fechar ' + label)), timeoutMs);
+      }),
+    ]);
+  } finally { clearTimeout(timer); }
+}
+
+export async function attachAnalyticalFiles(db, dataset, duckdb, cleanupTimeoutMs = 1000) {
   if (!duckdb?.DuckDBDataProtocol?.HTTP) throw new Error('DuckDB HTTP protocol required');
   await db.registerFileURL('cnpjs.parquet', dataset.files.cnpjs.url,
     duckdb.DuckDBDataProtocol.HTTP, false);
@@ -37,24 +51,38 @@ export async function attachAnalyticalFiles(db, dataset, duckdb) {
   // archival lookup files: they introduce extra CORS/Range dependencies even
   // when the user requests only a CNPJ.
   const conn = await db.connect();
+  let failed = false;
   try {
     await conn.query(`CREATE OR REPLACE VIEW cnpjs AS SELECT * FROM 'cnpjs.parquet'`);
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    await conn.close();
+    try { await closeBounded(conn, 'conexão', cleanupTimeoutMs); }
+    catch (error) { if (!failed) throw error; }
   }
 }
 
 /** Prepared statements preserve alphanumeric CNPJ as text and close resources. */
-export async function queryCompanies(db, input) {
+export async function queryCompanies(db, input, cleanupTimeoutMs = 1000) {
   const plan = planCompanyQuery(input);
   if (!plan) return [];
   const conn = await db.connect();
   let stmt;
+  let failed = false;
   try {
     stmt = await conn.prepare(plan.sql);
     const result = await stmt.query(plan.param);
     return result.toArray().map(row => row.toJSON());
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    try { if (stmt) await stmt.close(); } finally { await conn.close(); }
+    try { if (stmt) await closeBounded(stmt, 'statement', cleanupTimeoutMs); }
+    catch (error) { if (!failed) { failed = true; throw error; } }
+    finally {
+      try { await closeBounded(conn, 'conexão', cleanupTimeoutMs); }
+      catch (error) { if (!failed) throw error; }
+    }
   }
 }

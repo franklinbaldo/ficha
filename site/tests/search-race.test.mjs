@@ -151,3 +151,95 @@ test('erro de validação e manifesto ausente são feedbacks obsoletos após edi
   assert.match(nodes['consulta-estado'].textContent,/Termo alterado/);
   assert.equal(requests,1,'a edição não faz retry automático');
 });
+
+test('links analíticos preservam competência da sessão, não a do catálogo futuro', async () => {
+  for (const [date,variant] of [
+    ['2026-04','absent'],['2026-06','full'],['2026-07','full'],
+    ['2026-07','missing'],['2026-07','duplicate'],['2026-07','wrong-url'],
+    ['2026-07','wrong-wire'],
+  ]) {
+    const shards=['33','11'].map(shard=>({shard,
+      url:'https://archive.org/download/ficha-'+date+'/companies-'+shard+'.zip'}));
+    if(variant==='missing') shards.shift();
+    if(variant==='duplicate') shards.push({...shards[0]});
+    if(variant==='wrong-url') shards[0].url=shards[1].url;
+    const files={...dataset.files};
+    if(variant!=='absent') files.companies={shard_by:'cnpj_base_prefix_2',
+      schema_version:variant==='wrong-wire'?'1.1.0':'1.0.0',shards};
+    const {nodes,documentRef}=mockDOM();
+    let fetches=0, queries=0;
+    const routes=[];
+    mountSearch({documentRef, openNumericFicha:url=>routes.push(url),
+      fetchDataset:async()=>({...dataset,files,date:++fetches===1?date:'2026-08'}),
+      probeRange:async()=>{},createEngine:async()=>({db:{},duckdb:{}}),
+      attach:async()=>{},query:async()=>{queries++;return [
+        {cnpj:'33.000.167/0001-01'},{cnpj:'11.222.333/0001-81'},{cnpj:'00000000E08G12'},
+      ];},
+    });
+    for(const term of ['EMPRESA A','EMPRESA B']){
+      nodes['busca-termo'].value=term;
+      nodes['busca-termo'].dispatch('input');
+      await nodes['busca-form'].dispatch('submit');
+      assert.ok(nodes['consulta-estado'].textContent.startsWith('Competência '+date+':'));
+      const rows=nodes['consulta-lista'].children;
+      for(const [i,cnpj] of ['33000167000101','11222333000181'].entries()){
+        const link=rows[i].children[1].children[1];
+        const url=new URL(link.href,'https://example.org');
+        const available=variant==='full' || (i===1 && ['missing','duplicate','wrong-url'].includes(variant));
+        assert.equal(url.pathname,available?'/ficha/empresa/':'/ficha/acervo/');
+        assert.equal(url.searchParams.get('cnpj'),available?cnpj:null);
+        assert.equal(link.textContent,available?'Abrir ficha':'Consultar acervo (ficha sem índice compatível)');
+        assert.ok(link.attributes['aria-label'].includes(cnpj));
+        assert.deepEqual(url.searchParams.getAll('competencia'),[date]);
+      }
+      assert.equal(rows[2].children[1].children.length,0);
+    }
+    assert.deepEqual([fetches,queries],[1,2]);
+    nodes['busca-termo'].value='33000167000101';
+    await nodes['busca-form'].dispatch('submit');
+    assert.deepEqual(routes,['/ficha/empresa/?cnpj=33000167000101']);
+    assert.deepEqual([fetches,queries],[1,2]);
+  }
+});
+
+for (const phase of ['attach', 'query']) {
+  for (const mode of ['dispose', 'dispose rejects', 'legacy terminate']) {
+    test('recupera sessão nominal após falha de '+phase+' / '+mode, async () => {
+      const {nodes,documentRef}=mockDOM();
+      const primary=Error('primary '+phase), events=[];
+      let created=0, fetched=0;
+      mountSearch({documentRef,fetchDataset:async()=>{fetched++;return dataset;},
+        probeRange:async()=>{},createEngine:async()=>{
+          const id=++created;events.push('create '+id);
+          const close=async()=>{events.push('close '+id);if(mode==='dispose rejects')throw Error('secondary');};
+          return {db:{id,terminate:close},duckdb:{},...(mode==='legacy terminate'?{}:{dispose:close})};
+        },
+        attach:async db=>{if(db.id===1&&phase==='attach')throw primary;},
+        query:async db=>{if(db.id===1&&phase==='query')throw primary;return [{cnpj:'33000167000101'}];}
+      });
+      nodes['busca-termo'].value='Empresa Alfa';
+      await nodes['busca-form'].dispatch('submit');
+      assert.match(nodes['consulta-estado'].textContent,new RegExp('primary '+phase));
+      assert.equal(nodes['busca-enviar'].attributes['aria-disabled'],undefined);
+      await nodes['busca-form'].dispatch('submit');
+      assert.match(nodes['consulta-estado'].textContent,/1 resultado encontrado/);
+      assert.deepEqual(events,['create 1','close 1','create 2']);
+      assert.deepEqual([created,fetched],[2,2]);
+      await nodes['busca-form'].dispatch('submit');
+      assert.deepEqual([created,fetched],[2,2]);
+    });
+  }
+}
+test('busca nominal informa limite sem alegar total de resultados',async()=>{
+  const {nodes,documentRef}=mockDOM();
+  let count=20;
+  mountSearch({documentRef,fetchDataset:async()=>dataset,probeRange:async()=>{},
+    createEngine:async()=>({db:{},duckdb:{}}),attach:async()=>{},
+    query:async()=>Array.from({length:count},()=>({cnpj:'33000167000101'}))});
+  nodes['busca-termo'].value='Empresa Alfa';
+  await nodes['busca-form'].dispatch('submit');
+  assert.match(nodes['consulta-estado'].textContent,/20 resultados exibidos.*pode haver mais/);
+  count=19;
+  await nodes['busca-form'].dispatch('submit');
+  assert.match(nodes['consulta-estado'].textContent,/19 resultados encontrados/);
+});

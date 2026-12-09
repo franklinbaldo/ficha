@@ -1,8 +1,8 @@
 import { attachAnalyticalFiles, planCompanyQuery, queryCompanies, stripCnpj } from './query-core.mjs';
-import { validNumericCnpj } from './atomic-record.mjs';
+import { validNumericCnpj, planAtomicRecord } from './atomic-record.mjs';
 
 /** Render only text nodes; public CNPJ/empresa data must never become HTML. */
-export function renderCompanies(documentRef, list, rows) {
+export function renderCompanies(documentRef, list, rows, date, files) {
   list.replaceChildren();
   for (const company of rows) {
     const item = documentRef.createElement('li');
@@ -15,11 +15,20 @@ export function renderCompanies(documentRef, list, rows) {
     // The published Protobuf-first ficha accepts numeric v1 CNPJs only.
     // Do not offer an action that rejects an alphanumeric search result.
     if (validNumericCnpj(canonical)) {
+      let available = true;
+      if (date !== undefined) {
+        try { planAtomicRecord({snapshots: [{date, files}]}, date, canonical); }
+        catch { available = false; }
+      }
       const link = documentRef.createElement('a');
-      link.href = '/ficha/empresa/?cnpj=' + encodeURIComponent(canonical);
-      link.textContent = 'Abrir ficha';
+      link.href = available
+        ? '/ficha/empresa/?cnpj=' + encodeURIComponent(canonical) +
+          (date === undefined ? '' : '&competencia=' + encodeURIComponent(date))
+        : '/ficha/acervo/?competencia=' + encodeURIComponent(date);
+      link.textContent = available ? 'Abrir ficha' : 'Consultar acervo (ficha sem índice compatível)';
       // Repeated result actions need an individual accessible name.
-      link.setAttribute('aria-label', 'Abrir ficha do CNPJ ' + canonical);
+      link.setAttribute('aria-label', available ? 'Abrir ficha do CNPJ ' + canonical :
+        'Consultar acervo da competência ' + date + ' (ficha sem índice compatível para o CNPJ ' + canonical + ')');
       // A text separator keeps the CNPJ/location from touching the link label.
       details.append(' · ', link);
     }
@@ -52,6 +61,22 @@ export function mountSearch({
     throw new Error('Formulário de consulta SSG incompleto');
   }
 
+  // Prefer the owned-worker disposal from the shared runtime (#537).
+  async function discardEngine(engine) {
+    try {
+      if (engine.dispose) await engine.dispose();
+      else {
+        // Legacy runtime: bounded cooperative termination, not worker ownership.
+        let timer;
+        try {
+          await Promise.race([
+            Promise.resolve().then(() => engine.db.terminate?.()),
+            new Promise(resolve => { timer = setTimeout(resolve, 1000); }),
+          ]);
+        } finally { clearTimeout(timer); }
+      }
+    } catch { /* Preserve the original query error. */ }
+  }
   let sessionPromise;
   let active = false;
   let inputVersion = 0;
@@ -104,7 +129,7 @@ export function mountSearch({
         try {
           await attach(engine.db, dataset, engine.duckdb);
         } catch (error) {
-          await engine.db.terminate?.();
+          await discardEngine(engine);
           throw error;
         }
         return { ...engine, dataset };
@@ -173,16 +198,24 @@ export function mountSearch({
         return;
       }
       setStatus('Consultando a base analítica…');
-      const rows = await query(session.db, term);
+      let rows;
+      try { rows = await query(session.db, term); }
+      catch (error) {
+        sessionPromise = undefined;
+        await discardEngine(session);
+        throw error;
+      }
       if (!stillCurrent()) {
         terminalFeedback = true;
         setStatus(discardedMessage);
         return;
       }
-      renderCompanies(documentRef, list, rows);
+      renderCompanies(documentRef, list, rows, session.dataset.date, session.dataset.files);
       terminalFeedback = true;
       setStatus('Competência ' + session.dataset.date + ': ' +
         (rows.length === 0 ? 'nenhum resultado encontrado.' :
+          plan.mode === 'name' && rows.length >= 20 ?
+          rows.length + ' resultados exibidos (limite de 20; pode haver mais). Refine a razão social.' :
           rows.length + (rows.length === 1 ? ' resultado encontrado.' : ' resultados encontrados.')));
     } catch (error) {
       terminalFeedback = true;
