@@ -133,9 +133,7 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         with httpx.Client(transport=httpx.MockTransport(handle), trust_env=False) as client:
             if mode == "job-readback-change":
                 with pytest.raises(ValueError, match="pending descriptor changed"):
-                    produce_and_observe(
-                        args, client=client, checkpoint=checkpoint, consume=consume
-                    )
+                    produce_and_observe(args, client=client, checkpoint=checkpoint, consume=consume)
             else:
                 result = produce_and_observe(
                     args, client=client, checkpoint=checkpoint, consume=consume

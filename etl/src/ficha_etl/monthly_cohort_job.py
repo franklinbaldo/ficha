@@ -45,9 +45,7 @@ def produce_and_observe(
     if cohort is None:
         raise ValueError("cohort job did not return the acquired pins")
     pending = descriptor.read_bytes()
-    observation = consume_and_observe_descriptor(
-        client, cohort, descriptor, checkpoint, consume
-    )
+    observation = consume_and_observe_descriptor(client, cohort, descriptor, checkpoint, consume)
     if (
         observation.descriptor_sha256 != hashlib.sha256(pending).hexdigest()
         or descriptor.read_bytes() != pending
