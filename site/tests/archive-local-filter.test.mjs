@@ -233,6 +233,18 @@ test('Acervo encontra nome real do arquivo sem pesquisar host, query ou URL inse
     ['COMPANIES-00.ZIP',1],['companies/00',1],['relação.zip',1],
     ['bad%zz.zip',1],['irrelevante',0],['archive.org',0],
     ['companies-99.zip',0],['',4],
-  ]) assert.deepEqual(renderArchiveSelection(doc,root,data,'2026-07',term),
-    {shown:expected,total:4},term);
+  ]) {
+    assert.deepEqual(renderArchiveSelection(doc,root,data,'2026-07',term),
+      {shown:expected,total:4},term);
+    const names=descendants(root).filter(node=>node.className==='archive-match-name');
+    const explanation={
+      'COMPANIES-00.ZIP':'companies-00.zip',
+      'relação.zip':'Relação.zip',
+      'bad%zz.zip':'bad%ZZ.zip',
+    }[term];
+    assert.deepEqual(names.map(node=>node.textContent),
+      explanation?['Nome no endereço: '+explanation]:[],term);
+    if(explanation) assert.ok(descendants(root).some(node=>node.tag==='summary' &&
+      descendants(node).includes(names[0])), 'explicação visível sem abrir detalhes');
+  }
 });
