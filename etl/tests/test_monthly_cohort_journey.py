@@ -5,6 +5,7 @@ import json
 import zipfile
 from types import SimpleNamespace
 
+import duckdb
 import httpx
 import pytest
 
@@ -82,6 +83,19 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         assert len(files) == 37
         for file in files:
             assert file.csv_path.read_text() == file.zip_name
+        if mode == "dry-run-v11":
+            # The transform remains a double, but its outputs are actual local
+            # Parquets so the production descriptor can hash and count them.
+            out.mkdir(exist_ok=True)
+            (out / "lookups").mkdir()
+            with duckdb.connect() as con:
+                rows = con.sql("SELECT range AS id FROM range(10)")
+                for name in cli._STANDARD_FILE_NAMES.values():
+                    if name.endswith(".parquet"):
+                        rows.write_parquet(str(out / name))
+                for kind in cli._LOOKUP_KINDS:
+                    rows.write_parquet(str(out / "lookups" / f"{kind}.parquet"))
+            (out / "lookups.json").write_text("{}", encoding="utf-8")
         _write_receipt(
             cli._source_receipt_path(out),
             {
@@ -181,7 +195,8 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
             result["files"]["lookups"]["url"] = lookup_url
         return result
 
-    monkeypatch.setattr(cli, "build_production_descriptor", build_descriptor)
+    if mode != "dry-run-v11":
+        monkeypatch.setattr(cli, "build_production_descriptor", build_descriptor)
     produce_argv = [
         "produce",
         "--month",
@@ -216,8 +231,50 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         payload = json.loads(descriptor.read_bytes())
         assert payload["source_attestation"]["raw_upload_status"] == "pending"
         assert payload["source_attestation"]["local_cohort_sha256"] == transformed[0].identity
+        assert payload["row_counts"] == {
+            key: 10 for key in cli._STANDARD_FILE_NAMES if key != "lookups"
+        }
+        entries = {
+            cli._STANDARD_FILE_NAMES[key]: entry for key, entry in payload["files"].items()
+        }
+        entries.update(
+            {f"lookups/{kind}.parquet": entry for kind, entry in payload["lookups"].items()}
+        )
+        assert len(entries) == 14
+        assert set(entries) == {
+            path.relative_to(out).as_posix() for path in out.rglob("*") if path.is_file()
+        }
+        for name, entry in entries.items():
+            body = (out / name).read_bytes()
+            assert entry["size"] == len(body)
+            assert entry["sha1"] == hashlib.sha1(body, usedforsecurity=False).hexdigest()
+            assert entry["sha256"] == hashlib.sha256(body).hexdigest()
+        source = cli._source_receipt_path(out).read_bytes()
+        attestation = payload["source_attestation"]
+        assert attestation["receipt_sha256"] == hashlib.sha256(source).hexdigest()
+        assert attestation["cnpjs_sha256"] == payload["files"]["cnpjs"]["sha256"]
+
+        # Attempt to consume the exact produced descriptor through the public
+        # CLI. A dry-run receipt is useful evidence, not upload authority.
+        before = descriptor.read_bytes()
+        monkeypatch.setattr(cli, "submit_outputs_fail_closed", forbid)
         with pytest.raises(ValueError, match="raw source upload did not complete"):
-            cli._require_source_attestation("2026-07", out, payload)
+            cli.main(
+                [
+                    "upload-outputs",
+                    "--opt-in-v11",
+                    "--month",
+                    "2026-07",
+                    "--output-dir",
+                    str(out),
+                    "--descriptor",
+                    str(descriptor),
+                    "--custody-dir",
+                    str(tmp_path),
+                ]
+            )
+        assert descriptor.read_bytes() == before
+        assert cli._source_receipt_path(out).read_bytes() == source
         return
     if mode.startswith("authorize"):
 
