@@ -499,11 +499,19 @@ def test_finalize_rejects_wrong_profile_destination_before_inputs(
         command_finalize(args)
 
 
-@pytest.mark.parametrize("case", ["authorized", "hold", "legacy-receipt", "legacy-profile"])
+@pytest.mark.parametrize(
+    "case", ["authorized", "hold", "pending", "unknown", "legacy-receipt", "legacy-profile"]
+)
 def test_monthly_submit_explicit_v11(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     descriptor = _descriptor()
+    descriptor["source_attestation"] = {
+        "schema": "ficha-parsed-source-receipt-binding-v1",
+        "month": "2026-06",
+        "run_id": "github:123:1",
+        "raw_upload_status": case if case in ("pending", "unknown") else "complete",
+    }
     descriptor_path = tmp_path / "descriptor.json"
     descriptor_path.write_text(json.dumps(descriptor), encoding="utf-8")
     receipt = _valid_shard_receipt()
@@ -597,8 +605,12 @@ def test_monthly_submit_explicit_v11(
         saved = json.loads(summary.read_text(encoding="utf-8"))
         assert saved == {**receipt, "action": str(ShardTransferAction.SUBMITTED)}
     else:
+        if case in ("pending", "unknown"):
+            monkeypatch.setattr(monthly, "_require_raw_custody_authorization", forbidden)
         error, pattern = {
             "hold": (ValueError, "raw custody v2 required"),
+            "pending": (ValueError, "raw source upload did not complete"),
+            "unknown": (ValueError, "raw source upload did not complete"),
             "legacy-receipt": (ValueError, "invalid receipt"),
             "legacy-profile": (ShardPublishError, "refusing unversioned"),
         }[case]

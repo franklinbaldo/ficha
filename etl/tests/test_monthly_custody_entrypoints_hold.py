@@ -175,7 +175,7 @@ def test_monthly_entrypoints_hold_without_independent_authority(
         pattern = "matching nonempty run_id"
     elif case == "wrong-cohort":
         pattern = "confirmed 37/37"
-    elif case == "pending" and command != "submit-shard":
+    elif case == "pending":
         pattern = "raw source upload did not complete"
     else:
         pattern = "independent monotonic authority unavailable"

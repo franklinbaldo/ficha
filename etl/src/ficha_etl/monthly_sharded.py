@@ -31,6 +31,7 @@ from .monthly_source_bag_gate import _write_receipt
 from .monthly_source_authorization import (
     _SOURCE_SCHEMA,
     _bind_source_receipt,
+    _require_completed_source_binding,
     _require_source_attestation,
     _source_receipt_path,
 )
@@ -538,6 +539,8 @@ def command_submit_shard(args: argparse.Namespace) -> None:
     pinned = materialization_inputs_from_descriptor(descriptor)
     receipt = _load_receipt(Path(args.receipt), month, prefix, opt_in_v11=opt_in_v11)
     if opt_in_v11:
+        # A pending parsed-source binding must not reach even the custody adapter.
+        _require_completed_source_binding(month, descriptor)
         # Selecting the versioned namespace is not custody authorization.
         _require_raw_custody_authorization(month, descriptor)
     shard_path = Path(args.shard_path)
