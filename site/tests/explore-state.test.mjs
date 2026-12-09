@@ -9,6 +9,7 @@ class Element {
   constructor(tag) {
     this.tag=tag; this.children=[]; this.value=''; this.disabled=false;
     this.dataset={}; this.style={}; this.listeners=new Map(); this.ownText='';
+    this.attributes={};
   }
   get textContent(){return this.ownText+this.children.map(c=>c.textContent).join('');}
   set textContent(v){this.ownText=String(v);this.children=[];}
@@ -16,7 +17,8 @@ class Element {
   replaceChildren(){this.children=[];this.ownText='';if(this.tag==='select')this.value='';}
   get options(){return this.children;}
   addEventListener(event,fn){this.listeners.set(event,fn);}
-  setAttribute(){}
+  setAttribute(name,value){this.attributes[name]=String(value);}
+  removeAttribute(name){delete this.attributes[name];}
   emit(event){this.listeners.get(event)?.();}
 }
 function fixture(counts=true) {
@@ -44,6 +46,8 @@ const disabled = nodes => nodes.slice(0,3).map(n=>n.disabled);
 function assertUnavailable(nodes,original) {
   assert.deepEqual(disabled(nodes),[true,true,true]);
   assert.equal(nodes[3].dataset.kind,'error');
+  assert.equal(nodes[0].attributes['aria-invalid'],undefined);
+  assert.equal(nodes[0].attributes['aria-describedby'],undefined);
   assert.deepEqual(nodes.slice(4).map(n=>n.textContent),['','','']);
   assert.equal(nodes[0].options.length,0);
   assert.equal(nodes[2].options.length,0);
@@ -83,6 +87,8 @@ test('Explorar preserva URL inválida ou ambígua e exige seleção explícita',
       assert.equal(nodes[0].value,'');
       assert.equal(nodes[3].dataset.kind,'error');
       assert.match(nodes[3].textContent,/inválida ou ambígua/);
+      assert.equal(nodes[0].attributes['aria-invalid'],'true');
+      assert.equal(nodes[0].attributes['aria-describedby'],'explorar-estado');
       assert.equal(nodes[4].textContent,'');
       assert.equal(globalThis.location.href,original);
       // The series is catalogue-wide and remains usable independently.
@@ -93,6 +99,8 @@ test('Explorar preserva URL inválida ou ambígua e exige seleção explícita',
       assert.equal(globalThis.location.href,original);
       nodes[0].value='2026-06';nodes[0].emit('change');
       assert.equal(nodes[1].disabled,false);
+      assert.equal(nodes[0].attributes['aria-invalid'],'false');
+      assert.equal(nodes[0].attributes['aria-describedby'],undefined);
       assert.equal(nodes[3].dataset.kind,'info');
       assert.deepEqual(globalThis.location.searchParams.getAll('competencia'),['2026-06']);
       assert.equal(globalThis.location.searchParams.get('origem'),'teste');
@@ -109,6 +117,8 @@ test('Explorar respeita competência histórica válida e referência sem parâm
       await mountExplore(doc,{loadManifest:async()=>fixture()});
       assert.deepEqual(disabled(nodes),[false,false,false]);
       assert.equal(nodes[0].value,date);
+      assert.equal(nodes[0].attributes['aria-invalid'],'false');
+      assert.equal(nodes[0].attributes['aria-describedby'],undefined);
       assert.equal(nodes[3].dataset.kind,'info');
       assert.match(nodes[4].textContent,new RegExp(date));
     });
@@ -139,5 +149,15 @@ test('Explorar conserva a contagem de arquivos declarados quando o filtro muda',
     nodes[1].value='socios';nodes[1].emit('input');
     assert.match(nodes[3].textContent,/Exibindo 1 de 2 arquivos/);
     assert.equal(nodes[5].textContent,'2 arquivos · 20 B declarados');
+  });
+});
+
+test('Explorar limpa erro do campo se a recuperação falha ao renderizar',async()=>{
+  await withPage('?competencia=banana',async({doc,nodes,failNext})=>{
+    const original=globalThis.location.href;
+    await mountExplore(doc,{loadManifest:async()=>fixture()});
+    assert.equal(nodes[0].attributes['aria-invalid'],'true');
+    failNext('strong');nodes[0].value='2026-06';nodes[0].emit('change');
+    assertUnavailable(nodes,original);
   });
 });

@@ -54,6 +54,8 @@ export async function checkExploreStates(browser,base,viewport) {
       await page.waitForFunction(()=>document.querySelector('#explorar-estado')?.dataset.kind==='error');
       if(!positive) {
         assert.match(await state.textContent(),/Exploração indisponível/);
+        assert.equal(await date.getAttribute('aria-invalid'),null);
+        assert.equal(await date.getAttribute('aria-describedby'),null);
         assert.deepEqual(await disabled(),[true,true,true],name);
         assert.equal(page.url(),requested,name);
         await empty();
@@ -66,6 +68,8 @@ export async function checkExploreStates(browser,base,viewport) {
         assert.deepEqual(await disabled(),[false,true,name==='no-series'],name);
         assert.equal(await date.inputValue(),'');
         assert.match(await state.textContent(),/Competência solicitada inválida ou ambígua/);
+        assert.equal(await date.getAttribute('aria-invalid'),'true');
+        assert.equal(await date.getAttribute('aria-describedby'),'explorar-estado');
         assert.equal(page.url(),requested,name);
         assert.equal(await page.locator('.asset-row').count(),0);
         assert.equal(await outputs[1].textContent(),'');
@@ -79,6 +83,8 @@ export async function checkExploreStates(browser,base,viewport) {
           assert.match(await outputs[2].textContent(),/Não declarado/);
         }
         await date.selectOption('2026-06');
+        assert.equal(await date.getAttribute('aria-invalid'),'false');
+        assert.equal(await date.getAttribute('aria-describedby'),null);
         assert.deepEqual(await disabled(),[false,false,name==='no-series'],name);
         assert.equal(await state.getAttribute('data-kind'),'info');
         assert.deepEqual(query().getAll('competencia'),['2026-06']);

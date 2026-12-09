@@ -291,6 +291,8 @@ export async function mountExplore(doc,{loadManifest=fetchManifest}={}) {
   const disable=()=>{ active=false; select.disabled=filter.disabled=kindSelect.disabled=true; };
   const fail=error=>{
     disable();
+    select.removeAttribute('aria-invalid');
+    select.removeAttribute('aria-describedby');
     select.replaceChildren(); kindSelect.replaceChildren();
     output.replaceChildren(); series.replaceChildren();
     counter.textContent=''; filter.value='';
@@ -330,6 +332,8 @@ export async function mountExplore(doc,{loadManifest=fetchManifest}={}) {
     };
     const commitPaint=(message,updateUrl=true)=>{
       if(updateUrl) setParams({competencia:select.value});
+      select.setAttribute('aria-invalid','false');
+      select.removeAttribute('aria-describedby');
       status(state,message);
     };
     const guarded=fn=>()=>{ if(active) { try{fn();}catch(error){fail(error);} } };
@@ -338,6 +342,8 @@ export async function mountExplore(doc,{loadManifest=fetchManifest}={}) {
     if(valid) commitPaint(initial);
     else {
       output.replaceChildren();
+      select.setAttribute('aria-invalid','true');
+      select.setAttribute('aria-describedby','explorar-estado');
       counter.textContent='Selecione uma competência para explorar os arquivos.';
       status(state,'Competência solicitada inválida ou ambígua. Selecione uma competência.',true);
     }
