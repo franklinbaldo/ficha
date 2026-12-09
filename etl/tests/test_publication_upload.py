@@ -255,3 +255,16 @@ def test_malformed_catalog_entry_cannot_authorize_put(bad_entry: object) -> None
     assert not plan.ready
     assert len(plan.pending) == 14
     assert plan.upload == ()
+
+
+@pytest.mark.parametrize("kind", ["unknown", "CNAES", "nested/cnaes", "cnaes "])
+def test_unexpected_lookup_kind_never_reaches_head(kind: str) -> None:
+    descriptor = _descriptor()
+    metadata = _metadata(descriptor)
+    descriptor["lookups"][kind] = _entry("extra.parquet", "a")
+    with pytest.raises(ValueError, match="invalid lookup entry"):
+        publication.classify_output_upload(
+            descriptor,
+            metadata,
+            head_status=lambda _url: pytest.fail("unknown lookup must not reach HEAD"),
+        )

@@ -47,3 +47,22 @@ def test_load_descriptor_preserves_valid_json(tmp_path):
     descriptor["extra"] = {"count": 1, "ratio": 1.0}
     path.write_text(json.dumps(descriptor, indent=2), encoding="utf-8")
     assert monthly_sharded._load_descriptor(path, MONTH) == descriptor
+
+
+@pytest.mark.parametrize("kind", ["unknown", "CNAES", "nested/cnaes", "cnaes "])
+def test_load_descriptor_rejects_noncanonical_lookup(tmp_path, kind):
+    path = tmp_path / "descriptor.json"
+    descriptor = _descriptor()
+    descriptor["lookups"][kind] = descriptor["lookups"]["cnaes"]
+    path.write_text(json.dumps(descriptor), encoding="utf-8")
+    with pytest.raises(ValueError, match="lookup kinds differ"):
+        monthly_sharded._load_descriptor(path, MONTH)
+
+
+def test_load_descriptor_rejects_missing_lookup(tmp_path):
+    path = tmp_path / "descriptor.json"
+    descriptor = _descriptor()
+    del descriptor["lookups"]["cnaes"]
+    path.write_text(json.dumps(descriptor), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"lookups\.cnaes: identity entry missing"):
+        monthly_sharded._load_descriptor(path, MONTH)

@@ -28,6 +28,7 @@ import internetarchive as ia
 from .mirror import item_id, item_root
 from .remote_reuse import fetch_item_metadata
 from .sources import is_valid_month
+from .transform import _LOOKUP_KINDS
 
 _TRANSIENT_HEAD = frozenset({429, 500, 502, 503, 504})
 _HTTP_TIMEOUT = httpx.Timeout(connect=15.0, read=30.0, write=15.0, pool=15.0)
@@ -79,7 +80,7 @@ def descriptor_file_entries(descriptor: dict) -> dict[str, dict]:
             raise ValueError(f"production descriptor missing files.{key}")
         entries[name] = entry
     for kind, entry in lookups.items():
-        if not isinstance(kind, str) or not isinstance(entry, dict):
+        if kind not in _LOOKUP_KINDS or not isinstance(entry, dict):
             raise ValueError("invalid lookup entry in production descriptor")
         entries[f"lookups/{kind}.parquet"] = entry
     return entries

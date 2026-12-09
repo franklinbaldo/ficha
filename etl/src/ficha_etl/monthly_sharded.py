@@ -69,6 +69,7 @@ from .shard_transfer import (
 )
 from .sharded_pack import ShardPackSession
 from .sources import canonical_inventory, is_valid_month
+from .transform import _LOOKUP_KINDS
 
 _STANDARD_FILE_NAMES = {
     "cnpjs": "cnpjs.parquet",
@@ -130,8 +131,10 @@ def _load_descriptor(path: Path, month: str) -> dict:
     for key in _STANDARD_FILE_NAMES:
         entry = files.get(key)
         _validate_identity(f"files.{key}", entry)
-    for kind in ("cnaes", "motivos", "municipios", "naturezas", "paises", "qualificacoes"):
+    for kind in _LOOKUP_KINDS:
         _validate_identity(f"lookups.{kind}", lookups.get(kind))
+    if set(lookups) != set(_LOOKUP_KINDS):
+        raise ValueError("descriptor lookup kinds differ from canonical inventory")
     return payload
 
 
