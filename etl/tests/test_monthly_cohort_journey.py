@@ -171,9 +171,7 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
     with httpx.Client(transport=httpx.MockTransport(handle), trust_env=False) as client:
 
         def observe():
-            return consume_and_observe_descriptor(
-                client, cohort, descriptor, checkpoint, consume
-            )
+            return consume_and_observe_descriptor(client, cohort, descriptor, checkpoint, consume)
 
         if mode == "corrupt":
             with pytest.raises(RawReadbackError, match="body differs"):

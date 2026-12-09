@@ -69,7 +69,9 @@ def test_bound_envelope_roundtrip(production):
     assert final["files"] == json.loads(pending)["files"]
 
 
-@pytest.mark.parametrize("change", ["output", "lookup", "count", "cohort", "run", "extra", "pending"])
+@pytest.mark.parametrize(
+    "change", ["output", "lookup", "count", "cohort", "run", "extra", "pending"]
+)
 def test_reject_envelope_changes(production, change):
     pending, obs, claims, authority = production
     final = build_bound_envelope(pending, obs, claims, authority=authority)

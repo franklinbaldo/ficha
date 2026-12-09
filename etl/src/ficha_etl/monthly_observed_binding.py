@@ -39,9 +39,7 @@ def _canonical(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
-def _expected_envelope(
-    pending: bytes, observation: ReadbackObservation, claims: dict
-) -> dict:
+def _expected_envelope(pending: bytes, observation: ReadbackObservation, claims: dict) -> dict:
     original = json.loads(pending, object_pairs_hook=_unique_object)
     if not isinstance(original, dict):
         raise ValueError("pending descriptor is not an object")
