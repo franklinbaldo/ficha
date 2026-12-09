@@ -3,7 +3,7 @@ import {fetchManifest,snapshotsDescending,competenceLabel} from './catalog.mjs';
 import {canonicalCnpj,compareRecords} from './record.mjs';
 import {fetchCompanyByCnpj} from './atomic-browser.mjs';
 import {CnpjInputError,supportsNumericCompanyLayer} from './atomic-record.mjs';
-import {BASE,byId,add,anchor,status,setParams,params,watchSelection,populateDateSelect,option,renderWireProvenance} from './page-helpers.mjs';
+import {BASE,byId,add,anchor,status,setParams,params,watchSelection,option,renderWireProvenance} from './page-helpers.mjs';
 
 export function renderHistoryComparison(doc, parent, older, newer) {
   parent.replaceChildren();
@@ -122,7 +122,13 @@ export async function mountHistory(doc,{loadManifest=fetchManifest,lookup=fetchH
     const values = requested.getAll(key);
     const valid = values.length === 0 ||
       (values.length === 1 && comparableDates.has(values[0]));
-    populateDateSelect(doc,select,comparableManifest,valid ? values[0] ?? fallback : fallback);
+    select.replaceChildren();
+    for (const snap of protobufMonths) {
+      // The fallback used to choose a pair is not the manifest reference.
+      option(doc,select,snap.date,competenceLabel(snap.date) + ' · ' + snap.date +
+        (snap.date === manifest.current ? ' · referência' : ''));
+    }
+    select.value = valid ? values[0] ?? fallback : fallback;
     if (!valid) {
       option(doc,select,'','Selecione uma competência');
       select.options[select.options.length-1].disabled = true;

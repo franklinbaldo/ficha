@@ -93,6 +93,7 @@ test('História seleciona par cronológico em torno da referência comparável',
     [dates[0],dates,[dates[0],dates[1]]],
     [dates[0],dates.slice(0,2),[dates[0],dates[1]]],
     [dates[3],dates.slice(0,3),[dates[1],dates[2]]],
+    [dates[0],dates.slice(1),[dates[2],dates[3]]],
     [dates[2],[dates[0],dates[2],dates[3]],[dates[0],dates[2]]],
   ]){
     await withUrl('',async()=>{
@@ -104,6 +105,15 @@ test('História seleciona par cronológico em torno da referência comparável',
         calls.push([date,id]);return {date,cnpj:id,state:'found',data:{cnpj:id}};
       }});
       assert.deepEqual([nodes['historia-inicio'].value,nodes['historia-fim'].value],expected,current);
+      for(const key of ['inicio','fim']){
+        const references=nodes['historia-'+key].options
+          .filter(o=>o.textContent.endsWith(' · referência')).map(o=>o.value);
+        assert.deepEqual(references,available.includes(current)?[current]:[],current);
+      }
+      const timelineReferences=nodes['historia-competencias'].children
+        .filter(li=>li.children.some(child=>child.textContent==='Referência do manifesto'))
+        .map(li=>li.children[0].textContent);
+      assert.deepEqual(timelineReferences,[current]);
       assert.equal(globalThis.location.href,original);
       await nodes['historia-form'].listeners.get('submit')({preventDefault(){}});
       assert.deepEqual(calls,expected.map(date=>[date,cnpj]));
