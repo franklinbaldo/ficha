@@ -5,7 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from ficha_etl.monthly_custody_artifact import require_transported_binding
 from ficha_etl.monthly_observed_binding import build_bound_envelope, require_bound_envelope
+from ficha_etl.raw_cohort_readback import ReadbackObservation
 
 
 @pytest.fixture
@@ -123,3 +125,62 @@ def test_duplicate_pending_rejected(production):
     claims["pending_descriptor_sha256"] = obs.descriptor_sha256
     with pytest.raises(ValueError, match="duplicate descriptor key"):
         build_bound_envelope(pending, obs, claims, authority=authority)
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_first_job_persists_separate_bound_artifacts(tmp_path, monkeypatch, production, allowed):
+    from ficha_etl import monthly_cohort_job as job
+
+    pending, obs, claims, authority = production
+    path = tmp_path / "pending.json"
+    args = SimpleNamespace(descriptor=path)
+    observed = SimpleNamespace(
+        pending_descriptor=pending,
+        observation=ReadbackObservation(
+            obs.month, obs.run_id, obs.cohort_sha256, obs.descriptor_sha256
+        ),
+        pins=(),
+        batch=None,
+    )
+    calls = []
+
+    def produce(*args, **kwargs):
+        calls.append("produce")
+        path.write_bytes(pending)
+        return observed
+
+    def resolve(value):
+        assert value is observed
+        calls.append("resolve")
+        return claims
+
+    class Refuse:
+        def confirm_bound(self, **request):
+            return False
+
+    monkeypatch.setattr(job, "produce_and_observe", produce)
+    options = dict(
+        client=None,
+        checkpoint=tmp_path / "checkpoint.sqlite",
+        consume=None,
+        resolve_claims=resolve,
+        authority=authority if allowed else Refuse(),
+    )
+    if allowed:
+        result = job.produce_and_authorize(args, **options)
+        assert result == tmp_path / "authorized.json"
+        envelope = json.loads(result.read_bytes())
+        require_transported_binding(
+            tmp_path, envelope, month=obs.month, run_id=obs.run_id, authority=authority
+        )
+        assert (tmp_path / "observation.json").exists()
+    else:
+        with pytest.raises(ValueError, match="did not confirm"):
+            job.produce_and_authorize(args, **options)
+        assert not (tmp_path / "authorized.json").exists()
+        assert not (tmp_path / "observation.json").exists()
+    assert path.read_bytes() == pending
+    assert calls == ["produce", "resolve"]
+    with pytest.raises(FileExistsError):
+        job.produce_and_authorize(args, **options)
+    assert calls == ["produce", "resolve"]

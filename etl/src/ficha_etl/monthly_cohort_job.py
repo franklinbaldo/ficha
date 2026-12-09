@@ -15,6 +15,8 @@ from pathlib import Path
 import httpx
 
 from . import monthly_sharded
+from .monthly_custody_artifact import persist_observed_binding
+from .monthly_observed_binding import ObservedCustodyAuthority
 from .raw_cohort import RawPin
 from .raw_cohort_readback import ReadbackObservation, consume_and_observe_descriptor_with_batch
 from .raw_readback import RawBatchObservation
@@ -58,3 +60,37 @@ def produce_and_observe(
         raise ValueError("pending descriptor changed during cohort job")
     # Both inventories are evidence for an independent authority, not authority.
     return ObservedProduction(pending, observation, cohort.pins, batch)
+
+
+def produce_and_authorize(
+    args: argparse.Namespace,
+    *,
+    client: httpx.Client,
+    checkpoint: Path,
+    consume: Callable[[RawPin, Iterator[bytes]], None],
+    resolve_claims: Callable[[ObservedProduction], dict],
+    authority: ObservedCustodyAuthority,
+) -> Path:
+    """Compose the first job; preserve pending and write a distinct authorized envelope.
+
+    The injected resolver and authority must consult independent custody records.
+    The observations alone never authorize publication. No default adapter exists.
+    """
+    if authority is None:
+        raise ValueError("independent custody authority unavailable")
+    descriptor = Path(args.descriptor)
+    if descriptor.name != "pending.json":
+        raise ValueError("authorized cohort job requires a pending.json descriptor")
+    directory = descriptor.parent
+    for name in ("pending.json", "observation.json", "authorized.json"):
+        if (directory / name).exists():
+            raise FileExistsError(f"custody artifact already exists: {name}")
+    production = produce_and_observe(args, client=client, checkpoint=checkpoint, consume=consume)
+    claims = resolve_claims(production)
+    return persist_observed_binding(
+        directory,
+        production.pending_descriptor,
+        production.observation,
+        claims,
+        authority=authority,
+    )
