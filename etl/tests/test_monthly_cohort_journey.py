@@ -8,7 +8,8 @@ import httpx
 import pytest
 
 from ficha_etl import monthly_sharded as cli
-from ficha_etl.monthly_cohort_job import produce_and_observe
+from ficha_etl.monthly_cohort_job import produce_and_authorize, produce_and_observe
+from ficha_etl.monthly_custody_artifact import require_transported_binding
 from ficha_etl.monthly_source_bag_gate import EXPECTED_PARTS, _write_receipt
 from ficha_etl.raw_cohort_readback import consume_and_observe_descriptor
 from ficha_etl.raw_readback import RawReadbackError
@@ -24,18 +25,25 @@ from ficha_etl.raw_readback import RawReadbackError
         "partial",
         "job",
         "job-readback-change",
+        "authorize",
+        "authorize-refused",
+        "authorize-output-swap",
+        "authorize-run-swap",
+        "authorize-pending-swap",
     ],
 )
 def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypatch, mode):
     monkeypatch.setenv("FICHA_SOURCE_RUN_ID", "test:run:7")
     root = tmp_path / "raw"
     out = tmp_path / "out"
-    descriptor = tmp_path / "descriptor.json"
+    descriptor = tmp_path / ("pending.json" if mode.startswith("authorize") else "descriptor.json")
     checkpoint = tmp_path / "checkpoint.sqlite"
     acquired = []
     transformed = []
     mirror = {}
     reads = []
+    admitted = {}
+    confirmations = []
 
     def forbid(*args, **kwargs):
         pytest.fail("no legacy upload, second acquisition or credentials")
@@ -95,6 +103,35 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         if mode == "partial" and pin == transformed[0].pins[-1]:
             return
         mirror[pin.name] = b"".join(chunks)
+        if mode.startswith("authorize") and len(mirror) == 1:
+            # Synthetic authority record captured before the resolver runs.
+            # This fixture is not a real custody/fence authority.
+            pending = descriptor.read_bytes()
+            original = json.loads(pending)
+            assert original["files"]["cnpjs"]["sha256"] == "1" * 64
+            assert original["source_attestation"]["run_id"] == "test:run:7"
+            cohort_digest = transformed[0].identity
+            pending_digest = hashlib.sha256(pending).hexdigest()
+            admitted.update(
+                month="2026-07",
+                run_id="test:run:7",
+                pending_sha256=pending_digest,
+                cohort_sha256=cohort_digest,
+                claims={
+                    "schema": "ficha-raw-custody-receipt-v2",
+                    "status": "REMOTE_VERSION_CONFIRMED",
+                    "month": "2026-07",
+                    "run_id": "test:run:7",
+                    "inventory_count": 37,
+                    "pin_set_sha256": "d" * 64,
+                    "cohort_witness_ref": "synthetic-s",
+                    "remote_bytes_witness_ref": "synthetic-r",
+                    "fence_witness_ref": "synthetic-f",
+                    "authority_claim_ref": "synthetic-auth",
+                    "pending_descriptor_sha256": pending_digest,
+                    "local_cohort_sha256": cohort_digest,
+                },
+            )
         if mode == "changed-descriptor" and len(mirror) == 37:
             descriptor.write_bytes(descriptor.read_bytes() + b"\n")
 
@@ -129,6 +166,73 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
             "--no-verify",
         ]
     )
+    if mode.startswith("authorize"):
+
+        class Authority:
+            def confirm_bound(self, **request):
+                confirmations.append(request)
+                return mode != "authorize-refused" and request == admitted
+
+        def resolve(observed):
+            assert observed.pending_descriptor == descriptor.read_bytes()
+            assert observed.pins is transformed[0].pins
+            assert len(observed.batch.objects) == 37
+            assert not observed.batch.future_writes_fenced
+            return dict(admitted["claims"])
+
+        authority = Authority()
+        with httpx.Client(transport=httpx.MockTransport(handle), trust_env=False) as client:
+
+            def authorize():
+                return produce_and_authorize(
+                    args,
+                    client=client,
+                    checkpoint=checkpoint,
+                    consume=consume,
+                    resolve_claims=resolve,
+                    authority=authority,
+                )
+
+            if mode == "authorize-refused":
+                with pytest.raises(ValueError, match="did not confirm"):
+                    authorize()
+                assert not (tmp_path / "authorized.json").exists()
+                assert not (tmp_path / "observation.json").exists()
+            else:
+                authorized = authorize()
+                assert authorized == tmp_path / "authorized.json"
+                envelope = json.loads(authorized.read_bytes())
+                assert envelope["source_attestation"]["raw_upload_status"] == "complete"
+                assert envelope["files"] == json.loads(descriptor.read_bytes())["files"]
+                require_transported_binding(
+                    tmp_path, envelope, month="2026-07", run_id="test:run:7", authority=authority
+                )
+                assert len(confirmations) == 2
+                if mode == "authorize-output-swap":
+                    envelope["files"]["cnpjs"]["sha256"] = "e" * 64
+                elif mode == "authorize-pending-swap":
+                    envelope = json.loads(descriptor.read_bytes())
+                if mode != "authorize":
+                    with pytest.raises(ValueError):
+                        require_transported_binding(
+                            tmp_path,
+                            envelope,
+                            month="2026-07",
+                            run_id="other" if mode == "authorize-run-swap" else "test:run:7",
+                            authority=authority,
+                        )
+                    assert len(confirmations) == 2
+        assert acquired == ["2026-07"]
+        assert len(transformed) == 1
+        assert len(mirror) == 37
+        assert reads == sorted(mirror)
+        assert checkpoint.exists()
+        assert hashlib.sha256(descriptor.read_bytes()).hexdigest() == admitted["pending_sha256"]
+        assert json.loads(descriptor.read_bytes())["source_attestation"][
+            "raw_upload_status"
+        ] == "pending"
+        assert len(confirmations) == (1 if mode == "authorize-refused" else 2)
+        return
     if mode in {"job", "job-readback-change"}:
         with httpx.Client(transport=httpx.MockTransport(handle), trust_env=False) as client:
             if mode == "job-readback-change":
