@@ -10,20 +10,43 @@ export function normalizeCep(input) {
   return /^\d{5}-?\d{3}$/.test(value) ? value.replace('-', '') : null;
 }
 
-export async function queryByCep(db, cep) {
+export async function queryByCep(db, cep, cleanupTimeoutMs = 1000) {
   if (normalizeCep(cep) !== cep) throw new Error('CEP inválido');
-  return queryAddresses(db, {sql: "SELECT cnpj, uf, municipio_codigo, logradouro_normalizado, numero, bairro, cep FROM enderecos WHERE cep = ? ORDER BY uf, municipio_codigo, logradouro_normalizado, numero, cnpj LIMIT 51", params: [cep]});
+  return queryAddresses(db, {sql: "SELECT cnpj, uf, municipio_codigo, logradouro_normalizado, numero, bairro, cep FROM enderecos WHERE cep = ? ORDER BY uf, municipio_codigo, logradouro_normalizado, numero, cnpj LIMIT 51", params: [cep]}, cleanupTimeoutMs);
 }
-export async function queryAddresses(db, {sql, params}) {
+export async function queryAddresses(db, {sql, params}, cleanupTimeoutMs = 1000) {
   const conn = await db.connect();
-  let stmt;
+  let stmt, failed = false;
   try {
     stmt = await conn.prepare(sql);
     const result = await stmt.query(...params);
     return result.toArray().map(row => row.toJSON());
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    try { if (stmt) await stmt.close(); } finally { await conn.close(); }
+    await closeAddressResources(failed, cleanupTimeoutMs, stmt, conn);
   }
+}
+
+// Only bound cleanup; the caller disposes the engine after each address search.
+async function closeAddressResources(operationFailed, timeoutMs, ...resources) {
+  let cleanupFailed = false, firstError;
+  for (const resource of resources) {
+    if (!resource) continue;
+    let timer;
+    try {
+      await Promise.race([
+        Promise.resolve().then(() => resource.close()),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('DuckDB: tempo limite ao fechar recurso de endereços')), timeoutMs);
+        }),
+      ]);
+    } catch (error) {
+      if (!cleanupFailed) { cleanupFailed = true; firstError = error; }
+    } finally { clearTimeout(timer); }
+  }
+  if (!operationFailed && cleanupFailed) throw firstError;
 }
 
 export function addressFile(dataset) {
@@ -37,13 +60,17 @@ export function addressFile(dataset) {
   return file;
 }
 
-export async function attachAddresses(db, file, duckdb) {
+export async function attachAddresses(db, file, duckdb, cleanupTimeoutMs = 1000) {
   if (!duckdb?.DuckDBDataProtocol?.HTTP) throw new Error('DuckDB HTTP protocol required');
   await db.registerFileURL('enderecos.parquet', file.url, duckdb.DuckDBDataProtocol.HTTP, false);
   const conn = await db.connect();
+  let failed = false;
   try {
     await conn.query("CREATE OR REPLACE VIEW enderecos AS SELECT * FROM 'enderecos.parquet'");
-  } finally { await conn.close(); }
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally { await closeAddressResources(failed, cleanupTimeoutMs, conn); }
 }
 
 export function mountCepSearch({
@@ -64,12 +91,33 @@ export function mountCepSearch({
   const read = () => street ? planStreet({term:input.value,uf:filters[0].value,municipality:filters[1].value,mode:filters[2].value}) : normalizeCep(input.value);
   const signature = () => JSON.stringify([input.value,...filters.map(el=>el.value)]);
   const criterion = street ? 'logradouro' : 'CEP';
-  let active = false, version = 0;
+  let active = null, queued = null, version = 0;
   const setStatus = (message, kind = 'info') => {
     status.textContent = message; status.dataset.kind = kind;
   };
+  let invalidField = null, previousDescription = null;
+  const clearInvalid = () => {
+    if (!invalidField) return;
+    invalidField.removeAttribute('aria-invalid');
+    if (previousDescription === null) invalidField.removeAttribute('aria-describedby');
+    else invalidField.setAttribute('aria-describedby', previousDescription);
+    invalidField = null;
+    previousDescription = null;
+  };
+  const reportInvalid = (field, message) => {
+    if (field) {
+      invalidField = field;
+      previousDescription = field.getAttribute?.('aria-describedby') ?? null;
+      field.setAttribute('aria-invalid', 'true');
+      field.setAttribute('aria-describedby', [previousDescription, prefix+'-estado'].filter(Boolean).join(' '));
+    }
+    setStatus(message, 'error');
+  };
   const invalidate = () => {
+    clearInvalid();
     version++;
+    queued = null;
+    if (active) submit.removeAttribute('aria-disabled');
     list.replaceChildren();
     setStatus(street ? 'Filtros alterados. Pesquise novamente.' : 'CEP alterado. Pesquise novamente.');
   };
@@ -79,19 +127,37 @@ export function mountCepSearch({
   }
   async function onSubmit(event) {
     event.preventDefault();
-    if (active) return;
+    const request = version, initial = signature();
+    const same = job => job && job.request === request && job.initial === initial;
+    if (same(active) || same(queued)) return;
     list.replaceChildren();
+    clearInvalid();
     let plan;
-    try { plan = read(); } catch (error) { setStatus(error.message, 'error'); return; }
-    if (!plan) { setStatus('Informe um CEP de oito dígitos.', 'error'); return; }
+    try { plan = read(); } catch (error) {
+      queued = null;
+      const fields = {termo:input, uf:filters[0], municipio:filters[1], modo:filters[2]};
+      reportInvalid(Object.hasOwn(fields, error.field) ? fields[error.field] : null, error.message);
+      return;
+    }
+    if (!plan) { queued = null; reportInvalid(input, 'Informe um CEP de oito dígitos.'); return; }
+    const job = {request, initial, plan};
+    if (active) {
+      queued = job;
+      submit.setAttribute('aria-disabled', 'true');
+      setStatus('Nova consulta solicitada. Aguardando o encerramento da anterior…');
+      return;
+    }
     if (addressLocks.has(documentRef)) {
       setStatus('Outra consulta de endereços em andamento. Tente novamente após a conclusão.');
       return;
     }
-    const request = version, initial = signature();
+    return run(job);
+  }
+  async function run(job) {
+    const {request, initial, plan} = job;
     const current = () => request === version && signature() === initial;
     let engine;
-    active = true;
+    active = job;
     addressLocks.set(documentRef, true);
     submit.setAttribute('aria-disabled', 'true');
     setStatus('Preparando consulta de endereços…');
@@ -137,17 +203,26 @@ export function mountCepSearch({
         list.append(item);
       }
       setStatus('Competência ' + dataset.date + ': ' +
-        (rows.length === 0 ? 'nenhum resultado encontrado para este '+criterion+'.' :
+        (rows.length === 0 ? 'nenhum resultado encontrado para este '+criterion+' no arquivo de endereços publicado. Isso não comprova ausência no cadastro integral.' :
           rows.length > 50 ? 'primeiros 50 resultados; há outros registros.' :
           rows.length + (rows.length === 1 ? ' resultado encontrado.' : ' resultados encontrados.')) + (street ? ' '+plan.warning : ''));
     } catch (error) {
       if (current()) setStatus('Consulta de '+criterion+' indisponível: ' +
         (error?.message || 'erro desconhecido') + '. Isso não comprova ausência cadastral.', 'error');
     } finally {
-      try { await engine?.db.terminate?.(); } catch { /* cleanup must not overwrite query outcome */ }
+      try {
+        if (engine?.dispose) await engine.dispose();
+        else await engine?.db.terminate?.();
+      } catch { /* cleanup must not overwrite query outcome */ }
       addressLocks.delete(documentRef);
-      active = false;
+      active = null;
       submit.removeAttribute('aria-disabled');
+      const next = queued;
+      queued = null;
+      if (next && next.request === version) {
+        if (next.initial === signature()) await run(next);
+        else invalidate();
+      }
     }
   }
   form.addEventListener('submit', onSubmit);
