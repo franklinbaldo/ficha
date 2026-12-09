@@ -1,0 +1,123 @@
+import hashlib
+import json
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+
+from ficha_etl.monthly_observed_binding import build_bound_envelope, require_bound_envelope
+
+
+@pytest.fixture
+def production():
+    source = {
+        "schema": "ficha-parsed-source-receipt-binding-v1",
+        "month": "2026-08",
+        "run_id": "local:test",
+        "local_cohort_sha256": "a" * 64,
+        "raw_upload_status": "pending",
+    }
+    original = {
+        "date": "2026-08",
+        "source_attestation": source,
+        "files": {"cnpjs": {"sha256": "b" * 64, "size": 42}},
+        "lookups": {"municipios": {"sha256": "c" * 64}},
+        "row_counts": {"cnpjs": 10},
+    }
+    pending = json.dumps(original, indent=2).encode()
+    observation = SimpleNamespace(
+        month="2026-08",
+        run_id="local:test",
+        cohort_sha256="a" * 64,
+        descriptor_sha256=hashlib.sha256(pending).hexdigest(),
+    )
+    claims = {
+        "schema": "ficha-raw-custody-receipt-v2",
+        "status": "REMOTE_VERSION_CONFIRMED",
+        "month": observation.month,
+        "run_id": observation.run_id,
+        "inventory_count": 37,
+        "pin_set_sha256": "d" * 64,
+        "cohort_witness_ref": "s",
+        "remote_bytes_witness_ref": "r",
+        "fence_witness_ref": "f",
+        "authority_claim_ref": "auth",
+        "pending_descriptor_sha256": observation.descriptor_sha256,
+        "local_cohort_sha256": observation.cohort_sha256,
+    }
+    approved = dict(
+        month=observation.month,
+        run_id=observation.run_id,
+        claims=deepcopy(claims),
+        pending_sha256=observation.descriptor_sha256,
+        cohort_sha256=observation.cohort_sha256,
+    )
+
+    class Authority:
+        def confirm_bound(self, **request):
+            return request == approved
+
+    return pending, observation, claims, Authority()
+
+
+def test_bound_envelope_roundtrip(production):
+    pending, obs, claims, authority = production
+    final = build_bound_envelope(pending, obs, claims, authority=authority)
+    require_bound_envelope(pending, obs, final, authority=authority)
+    assert json.loads(pending)["source_attestation"]["raw_upload_status"] == "pending"
+    assert final["source_attestation"]["raw_upload_status"] == "complete"
+    assert final["files"] == json.loads(pending)["files"]
+
+
+@pytest.mark.parametrize("change", ["output", "lookup", "count", "cohort", "run", "extra", "pending"])
+def test_reject_envelope_changes(production, change):
+    pending, obs, claims, authority = production
+    final = build_bound_envelope(pending, obs, claims, authority=authority)
+    if change == "output":
+        final["files"]["cnpjs"]["sha256"] = "e" * 64
+    elif change == "lookup":
+        final["lookups"] = {}
+    elif change == "count":
+        final["row_counts"]["cnpjs"] = 10.0
+    elif change == "cohort":
+        final["source_attestation"]["local_cohort_sha256"] = "e" * 64
+    elif change == "run":
+        final["source_attestation"]["run_id"] = "other"
+    elif change == "extra":
+        final["unknown"] = True
+    else:
+        final["source_attestation"]["raw_upload_status"] = "pending"
+    with pytest.raises(ValueError):
+        require_bound_envelope(pending, obs, final, authority=authority)
+
+
+def test_no_authority(production):
+    pending, obs, claims, _ = production
+    with pytest.raises(ValueError, match="authority unavailable"):
+        build_bound_envelope(pending, obs, claims)
+
+
+def test_reformatted_pending_is_not_same_bytes(production):
+    pending, obs, claims, authority = production
+    with pytest.raises(ValueError, match="does not bind"):
+        build_bound_envelope(pending + b"\n", obs, claims, authority=authority)
+
+
+def test_self_consistent_replacement_is_not_independently_approved(production):
+    pending, obs, claims, authority = production
+    replacement = json.loads(pending)
+    replacement["files"]["cnpjs"]["sha256"] = "e" * 64
+    pending = json.dumps(replacement).encode()
+    obs.descriptor_sha256 = hashlib.sha256(pending).hexdigest()
+    claims["pending_descriptor_sha256"] = obs.descriptor_sha256
+    with pytest.raises(ValueError, match="did not confirm"):
+        build_bound_envelope(pending, obs, claims, authority=authority)
+
+
+def test_duplicate_pending_rejected(production):
+    pending, obs, claims, authority = production
+    pending = pending.replace(b'"date":', b'"date": "2026-08", "date":', 1)
+    obs.descriptor_sha256 = hashlib.sha256(pending).hexdigest()
+    claims["pending_descriptor_sha256"] = obs.descriptor_sha256
+    with pytest.raises(ValueError, match="duplicate descriptor key"):
+        build_bound_envelope(pending, obs, claims, authority=authority)
