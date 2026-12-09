@@ -27,6 +27,7 @@ class FakeElement {
   get options() { return this.children; }
   addEventListener(event,callback) { this.listeners.set(event,callback); }
   setAttribute(key,value) { this.attributes[key]=value; }
+  removeAttribute(key) { delete this.attributes[key]; }
   focus() { this.focused=true; }
 }
 
@@ -200,6 +201,7 @@ test('Acervo falha fechado no carregamento: estado anunciado e controles desativ
     rejectLoad(new Error('falha simulada de manifesto'));
     await mounting;
     assert.equal(select.disabled,true,'competência permanece inativa se manifesto rejeita');
+    assert.notEqual(select.attributes['aria-invalid'],'true');
     assert.equal(filter.disabled,true);
     assert.equal(clear.disabled,true);
     assert.equal(count.textContent,'Lista de arquivos indisponível: filtro desativado.');
@@ -233,6 +235,8 @@ test('Acervo não substitui competência explícita inválida ou duplicada',asyn
       await mountArchive(doc,{loadManifest:async()=>{loads++;return manifest();}});
       const select=doc.at('acervo-competencia'), filter=doc.at('acervo-filtro');
       assert.equal(select.value,'');
+      assert.equal(select.attributes['aria-invalid'],'true');
+      assert.equal(select.attributes['aria-describedby'],'acervo-estado');
       assert.equal(select.disabled,false);
       assert.equal(filter.disabled,true);
       assert.equal(doc.at('acervo-limpar').disabled,true);
@@ -242,6 +246,8 @@ test('Acervo não substitui competência explícita inválida ou duplicada',asyn
       assert.equal(globalThis.location.href,original);
       select.value='2026-06';
       select.listeners.get('change')();
+      assert.equal(select.attributes['aria-invalid'],'false');
+      assert.equal(select.attributes['aria-describedby'],undefined);
       assert.equal(filter.disabled,false);
       assert.equal(doc.at('acervo-estado').dataset.kind,'info');
       assert.equal(doc.at('acervo-contagem').textContent,'1 de 1 arquivo exibido');
@@ -259,6 +265,8 @@ test('Acervo respeita competência histórica explícita válida',async()=>{
     const doc=documentWith(ARCHIVE_IDS);
     await mountArchive(doc,{loadManifest:async()=>manifest()});
     assert.equal(doc.at('acervo-competencia').value,'2026-06');
+    assert.equal(doc.at('acervo-competencia').attributes['aria-invalid'],'false');
+    assert.equal(doc.at('acervo-competencia').attributes['aria-describedby'],undefined);
     assert.equal(doc.at('acervo-contagem').textContent,'1 de 1 arquivo exibido');
     assert.equal(doc.at('acervo-filtro').disabled,false);
     assert.equal(doc.at('acervo-estado').dataset.kind,'info');

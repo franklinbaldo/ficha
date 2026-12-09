@@ -212,6 +212,8 @@ export async function mountArchive(doc,{loadManifest=fetchManifest}={}) {
       ' declarada'+(snaps.length===1?'':'s')+' no manifesto publicado.';
     const paint=(updateUrl=true)=>{
       if(!snaps.some(s=>s.date===select.value)) return;
+      select.setAttribute('aria-invalid','false');
+      select.removeAttribute('aria-describedby');
       if(filter) filter.disabled=false;
       const {shown,total}=renderArchiveSelection(doc,output,manifest,select.value,filter?.value||'');
       if(count) status(count,shown+' de '+total+' arquivo'+(total===1?'':'s')+' exibido'+(total===1?'':'s'));
@@ -238,6 +240,8 @@ export async function mountArchive(doc,{loadManifest=fetchManifest}={}) {
       option(doc,select,'','Selecione uma competência');
       select.options[select.options.length-1].disabled=true;
       select.value='';
+      select.setAttribute('aria-invalid','true');
+      select.setAttribute('aria-describedby','acervo-estado');
       output.replaceChildren();
       if(count) status(count,'Selecione uma competência para listar os arquivos.');
       status(state,'Competência solicitada inválida ou ambígua. Selecione uma competência do catálogo.',true);
