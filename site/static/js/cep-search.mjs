@@ -203,7 +203,7 @@ export function mountCepSearch({
         list.append(item);
       }
       setStatus('Competência ' + dataset.date + ': ' +
-        (rows.length === 0 ? 'nenhum resultado encontrado para este '+criterion+'.' :
+        (rows.length === 0 ? 'nenhum resultado encontrado para este '+criterion+' no arquivo de endereços publicado. Isso não comprova ausência no cadastro integral.' :
           rows.length > 50 ? 'primeiros 50 resultados; há outros registros.' :
           rows.length + (rows.length === 1 ? ' resultado encontrado.' : ' resultados encontrados.')) + (street ? ' '+plan.warning : ''));
     } catch (error) {

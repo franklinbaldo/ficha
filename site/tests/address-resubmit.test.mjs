@@ -63,3 +63,25 @@ test('novo envio inválido sem input restaura descrição anterior e troca campo
  assert.equal(h.get('municipio').attrs['aria-invalid'],'true');
  assert.equal(h.fetches(),0);
 });
+
+for(const street of [false,true]) test('zero de '+(street?'logradouro':'CEP')+' é limitado ao arquivo publicado; falha e sucesso permanecem distintos',async()=>{
+ const prefix=street?'logradouro':'cep';
+ const nodes=Object.fromEntries(['form','termo','enviar','estado','lista','uf','municipio','modo'].map(k=>[prefix+'-'+k,new El()]));
+ const get=k=>nodes[prefix+'-'+k];get('termo').value=street?'Av. São João':'01234567';
+ get('uf').value='SP';get('municipio').value='0012';get('modo').value='typed';
+ let rows=[],fail=false,closed=0;
+ const {onSubmit}=(street?mountStreetSearch:mountCepSearch)({
+  documentRef:{getElementById:id=>nodes[id],createElement:()=>new El()},
+  fetchDataset:async()=>({date:'2026-07',files:{enderecos:{url:'https://example.org/a.parquet',size:1,sha256:'a'.repeat(64)}}}),
+  probeRange:async()=>{},createEngine:async()=>({db:{terminate:async()=>{closed++}}}),attach:async()=>{},
+  query:async()=>{if(fail)throw Error('CORS');return rows}
+ });
+ const submit=()=>onSubmit({preventDefault(){}});
+ await submit();assert.match(get('estado').textContent,/2026-07: nenhum resultado encontrado.*arquivo de endereços publicado.*não comprova ausência no cadastro integral/);
+ assert.equal(get('estado').dataset.kind,'info');assert.equal(get('lista').children.length,0);
+ if(street)assert.match(get('estado').textContent,/tipo da via pode estar ausente/);
+ rows=[{cnpj:'row'}];await submit();assert.match(get('estado').textContent,/1 resultado encontrado/);
+ assert.doesNotMatch(get('estado').textContent,/ausência no cadastro integral/);assert.equal(get('lista').children.length,1);
+ fail=true;await submit();assert.match(get('estado').textContent,/indisponível: CORS.*não comprova ausência cadastral/);
+ assert.doesNotMatch(get('estado').textContent,/nenhum resultado/);assert.equal(get('estado').dataset.kind,'error');assert.equal(closed,3);
+});
