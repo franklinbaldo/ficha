@@ -1,3 +1,5 @@
+import {publishOptionalIndex} from './publish-optional-index.mjs';
+import {validateAtomicV11Index} from '../static/js/atomic-v11-index.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { copyFile, lstat, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
@@ -46,6 +48,8 @@ try {
 } catch (err) {
   if (err?.code !== 'ENOENT') throw err;
 }
+await publishOptionalIndex(new URL('../../web/public/manifest-atomic-v1.1.json', import.meta.url),
+  new URL('manifest-atomic-v1.1.json',root), validateAtomicV11Index);
 await copyFile(canonicalURL, manifestURL);
 assert.deepStrictEqual(await required(manifestURL), original, 'Manifesto RFB não idêntico');
 await mkdir(new URL('css/',root), {recursive:true});
@@ -55,7 +59,7 @@ await copyFile(new URL('../static/css/site.css', import.meta.url), cssURL);
 
 const jsFiles = ['boot.mjs', 'examples.mjs', 'search-app.mjs', 'duckdb-runtime.mjs', 'query-core.mjs',
   'dataset.mjs', 'catalog.mjs', 'record.mjs', 'pages.mjs', 'history.mjs', 'page-helpers.mjs',
-  'atomic-record.mjs', 'atomic-browser.mjs'];
+  'atomic-record.mjs', 'atomic-browser.mjs', 'atomic-v11-index.mjs', 'company-index-selection.mjs'];
 await mkdir(new URL('js/', root), { recursive: true });
 for (const file of jsFiles) {
   const target = new URL('js/' + file, root);
