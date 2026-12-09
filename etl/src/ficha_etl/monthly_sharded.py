@@ -26,6 +26,8 @@ from typing import BinaryIO
 import internetarchive as ia
 
 from . import raw_preflight, transform, upload, upstream
+from .monthly_custody_artifact import require_transported_binding
+from .monthly_observed_binding import ObservedCustodyAuthority
 from .monthly_raw_custody_authorization import _require_raw_custody_authorization
 from .monthly_source_bag_gate import _write_receipt
 from .monthly_source_authorization import (
@@ -472,13 +474,32 @@ def command_produce(
     return cohort
 
 
+def _require_publication_custody(args: argparse.Namespace, month: str, descriptor: dict) -> None:
+    directory = getattr(args, "custody_dir", None)
+    if directory is None:
+        _require_raw_custody_authorization(month, descriptor)
+        return
+    # The execution identity comes from the caller, never the artifact.
+    if ("GITHUB_RUN_ID" in os.environ) != ("GITHUB_RUN_ATTEMPT" in os.environ):
+        raise ValueError("custody requires complete GitHub run and attempt identity")
+    if "GITHUB_RUN_ID" in os.environ and "FICHA_SOURCE_RUN_ID" in os.environ:
+        raise ValueError("FICHA_SOURCE_RUN_ID cannot override GitHub custody attempt")
+    require_transported_binding(
+        Path(directory),
+        descriptor,
+        month=month,
+        run_id=_expected_source_run_id(),
+        authority=getattr(args, "custody_authority", None),
+    )
+
+
 def command_upload_outputs(args: argparse.Namespace) -> None:
     month = _require_month(args.month)
     # A separately produced snapshot must not bypass the early guard.
     _require_safe_legacy_shard_upload()
     descriptor = _load_descriptor(Path(args.descriptor), month)
     _require_source_attestation(month, Path(args.output_dir), descriptor)
-    _require_raw_custody_authorization(month, descriptor)
+    _require_publication_custody(args, month, descriptor)
     plan = submit_outputs_fail_closed(
         month,
         Path(args.output_dir),
@@ -681,7 +702,7 @@ def command_finalize(args: argparse.Namespace) -> None:
         receipt_path=source_receipt_path,
         require_run_id=True,
     )
-    _require_raw_custody_authorization(month, descriptor)
+    _require_publication_custody(args, month, descriptor)
     pinned = materialization_inputs_from_descriptor(descriptor)
     receipts = _load_all_receipts(Path(args.receipts_dir), month)
 
@@ -752,7 +773,7 @@ def command_finalize(args: argparse.Namespace) -> None:
         receipt_path=source_receipt_path,
         require_run_id=True,
     )
-    _require_raw_custody_authorization(month, descriptor)
+    _require_publication_custody(args, month, descriptor)
     entry = finalize_sharded_snapshot_entry(descriptor, identities)
     snapshot_entry_path = Path(args.snapshot_entry)
     verification_path = Path(args.verification)
@@ -807,6 +828,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=command_produce)
 
     p = sub.add_parser("upload-outputs")
+    p.add_argument("--custody-dir", help="directory of transported pending and observation")
     p.add_argument("--month", required=True)
     p.add_argument("--output-dir", required=True)
     p.add_argument("--descriptor", required=True)
@@ -828,6 +850,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=command_prepare_shard)
 
     p = sub.add_parser("submit-shard")
+    p.add_argument("--custody-dir", help="directory of transported pending and observation")
     p.add_argument("--month", required=True)
     p.add_argument("--prefix", required=True)
     p.add_argument("--descriptor", required=True)
@@ -837,6 +860,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=command_submit_shard)
 
     p = sub.add_parser("finalize")
+    p.add_argument("--custody-dir", help="directory of transported pending and observation")
     p.add_argument("--month", required=True)
     p.add_argument("--source-receipt", required=True)
     p.add_argument("--descriptor", required=True)
@@ -850,8 +874,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None, *, custody_authority: ObservedCustodyAuthority | None = None
+) -> int:
     args = build_parser().parse_args(argv)
+    args.custody_authority = custody_authority
     args.func(args)
     return 0
 
