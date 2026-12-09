@@ -16,6 +16,106 @@ from ficha_etl.monthly_custody_artifact import require_transported_binding
 from ficha_etl.monthly_source_bag_gate import EXPECTED_PARTS, _write_receipt
 from ficha_etl.raw_cohort_readback import consume_and_observe_descriptor
 from ficha_etl.raw_readback import RawReadbackError
+from test_transform import ESTABELECIMENTO_ROWS, _build_full_fixture_zips, _zip_with_csv
+
+
+# Fixed independent oracle from G630: the DVs are not computed by production code.
+_DRY_ROOTS = ("70123456", "AA123456")
+_DRY_ORDERS = ("0001", "0002", "0003", "00A4", "E08G")
+_DRY_DVS = (("24", "05", "96", "08", "55"), ("57", "38", "19", "30", "88"))
+
+
+def _dry_run_fixture(target):
+    _build_full_fixture_zips(target)
+    companies = []
+    partners = []
+    simples = []
+    for index, (root, dvs) in enumerate(zip(_DRY_ROOTS, _DRY_DVS, strict=True)):
+        other = _DRY_ROOTS[1 - index]
+        companies.append((root, f"EMPRESA {root}", "2062", "49", "10000,00", "03", ""))
+        partners.append(
+            (
+                root,
+                "1",
+                f"EMPRESA {other}",
+                other + "0001" + _DRY_DVS[1 - index][0],
+                "49",
+                "20200101",
+                "105",
+                "",
+                "",
+                "",
+                "0",
+            )
+        )
+        simples.append((root, "S" if index == 0 else "N", "20200101", "", "N", "", ""))
+        for order_index, (order, dv) in enumerate(zip(_DRY_ORDERS, dvs, strict=True)):
+            row = list(ESTABELECIMENTO_ROWS[0])
+            row[:6] = [
+                root,
+                order,
+                dv,
+                "1" if order_index == 0 else "2",
+                f"FANTASIA {root}-{order}",
+                "08" if order_index == 4 else "02",
+            ]
+            name = f"Estabelecimentos{index * 5 + order_index}"
+            _zip_with_csv(target / f"{name}.zip", f"{name}.CSV", [tuple(row)])
+    for name, rows in (
+        ("Empresas0", companies),
+        ("Socios0", partners),
+        ("Simples", simples),
+    ):
+        _zip_with_csv(target / f"{name}.zip", f"{name}.CSV", rows)
+
+
+def _assert_dry_run_relations(out, payload):
+    with duckdb.connect() as con:
+        expected = []
+        for index, (root, dvs) in enumerate(zip(_DRY_ROOTS, _DRY_DVS, strict=True)):
+            other = _DRY_ROOTS[1 - index]
+            for j, (order, dv) in enumerate(zip(_DRY_ORDERS, dvs, strict=True)):
+                expected.append(
+                    (
+                        root,
+                        root + order + dv,
+                        f"EMPRESA {root}",
+                        f"FANTASIA {root}-{order}",
+                        "1" if j == 0 else "2",
+                        "08" if j == 4 else "02",
+                        index == 0,
+                        other + "0001" + _DRY_DVS[1 - index][0],
+                    )
+                )
+        actual = con.execute(
+            """
+            SELECT c.cnpj_base, c.cnpj, c.razao_social, c.nome_fantasia,
+                   c.identificador_matriz_filial, c.situacao_cadastral,
+                   c.opcao_simples, s.cnpj_socio
+            FROM read_parquet(?) c
+            JOIN read_parquet(?) s USING (cnpj_base)
+            """,
+            [str(out / "cnpjs.parquet"), str(out / "socios.parquet")],
+        ).fetchall()
+        assert sorted(actual) == sorted(expected)
+        roots = con.execute(
+            """
+            SELECT cnpj_base, qtd_estabelecimentos, qtd_estabelecimentos_ativos
+            FROM read_parquet(?) ORDER BY cnpj_base
+            """,
+            [str(out / "raizes.parquet")],
+        ).fetchall()
+        assert roots == [(root, 5, 4) for root in _DRY_ROOTS]
+        expected_counts = {
+            key: con.execute(
+                "SELECT count(*) FROM read_parquet(?)", [str(out / name)]
+            ).fetchone()[0]
+            for key, name in cli._STANDARD_FILE_NAMES.items()
+            if name.endswith(".parquet")
+        }
+    assert payload["row_counts"] == expected_counts
+    assert expected_counts["cnpjs"] == 10
+    assert expected_counts["raizes"] == expected_counts["socios"] == 2
 
 
 @pytest.mark.parametrize(
@@ -65,17 +165,24 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         acquired.append(month)
         assert target == root
         staged = {}
+        if mode == "dry-run-v11":
+            _dry_run_fixture(target)
         for spec in specs:
             path = target / spec.name
-            with zipfile.ZipFile(path, "w") as archive:
-                archive.writestr("data.csv", spec.name)
+            if mode != "dry-run-v11":
+                with zipfile.ZipFile(path, "w") as archive:
+                    archive.writestr("data.csv", spec.name)
             body = path.read_bytes()
             staged[spec.name] = (path, len(body), hashlib.sha256(body).hexdigest())
         return staged
 
+    real_transform = cli.transform.transform_snapshot
+
     def transform(month, **kwargs):
         cohort = kwargs["cohort"]
         transformed.append(cohort)
+        if mode == "dry-run-v11":
+            return real_transform(month, **kwargs)
         files = cli.transform.extract_all(
             month, None, kwargs["cache_dir"] / "extract", cohort=cohort
         )
@@ -83,19 +190,6 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         assert len(files) == 37
         for file in files:
             assert file.csv_path.read_text() == file.zip_name
-        if mode == "dry-run-v11":
-            # The transform remains a double, but its outputs are actual local
-            # Parquets so the production descriptor can hash and count them.
-            out.mkdir(exist_ok=True)
-            (out / "lookups").mkdir()
-            with duckdb.connect() as con:
-                rows = con.sql("SELECT range AS id FROM range(10)")
-                for name in cli._STANDARD_FILE_NAMES.values():
-                    if name.endswith(".parquet"):
-                        rows.write_parquet(str(out / name))
-                for kind in cli._LOOKUP_KINDS:
-                    rows.write_parquet(str(out / "lookups" / f"{kind}.parquet"))
-            (out / "lookups.json").write_text("{}", encoding="utf-8")
         _write_receipt(
             cli._source_receipt_path(out),
             {
@@ -168,7 +262,8 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
     monkeypatch.setattr(cli.transform.fetcher_mod, "default_chain", forbid)
     monkeypatch.setattr(cli, "_require_secret", forbid)
     monkeypatch.setattr(cli.upload, "stream_raw_zips_to_ia", forbid)
-    monkeypatch.setattr(cli, "run_monthly_gate", lambda *args: None)
+    if mode != "dry-run-v11":
+        monkeypatch.setattr(cli, "run_monthly_gate", lambda *args: None)
 
     def build_descriptor(*args):
         result = {
@@ -239,8 +334,13 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         }
         canonical = json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()
         assert hashlib.sha256(canonical).hexdigest() == transformed[0].identity
-        expected_counts = {key: 10 for key in cli._STANDARD_FILE_NAMES if key != "lookups"}
-        assert payload["row_counts"] == expected_counts
+        _assert_dry_run_relations(out, payload)
+        gate_path = out.parent / "evidence" / "monthly-estabelecimento-key-gate.json"
+        gate = json.loads(gate_path.read_bytes())
+        assert gate["status"] == "ok"
+        assert gate["source_rows"] == 10
+        assert gate["invalid_cnpj_rows"] == 0
+        assert gate["violations"] == []
         entries = {}
         for key, entry in payload["files"].items():
             entries[cli._STANDARD_FILE_NAMES[key]] = entry
@@ -255,6 +355,12 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
             assert entry["sha1"] == hashlib.sha1(body, usedforsecurity=False).hexdigest()
             assert entry["sha256"] == hashlib.sha256(body).hexdigest()
         source = cli._source_receipt_path(out).read_bytes()
+        source_receipt = json.loads(source)
+        assert source_receipt["status"] == "ok"
+        assert source_receipt["parsed_source_rows"] == source_receipt["produced_rows"] == 10
+        assert {part["zip_name"]: part["parsed_csv_rows"] for part in source_receipt["parts"]} == {
+            name: 1 for name in EXPECTED_PARTS
+        }
         attestation = payload["source_attestation"]
         assert attestation["receipt_sha256"] == hashlib.sha256(source).hexdigest()
         assert attestation["cnpjs_sha256"] == payload["files"]["cnpjs"]["sha256"]
