@@ -90,7 +90,10 @@ MEMBERS = ("70/123/456.pb", "AA/123/456.pb")
 
 
 def _pin(body, algorithm):
-    return {"size": len(body), algorithm: hashlib.new(algorithm, body, usedforsecurity=False).hexdigest()}
+    return {
+        "size": len(body),
+        algorithm: hashlib.new(algorithm, body, usedforsecurity=False).hexdigest(),
+    }
 
 
 def export_g634_wire(planned, lookup_path, lookup_pin, admission_mode):
