@@ -190,7 +190,10 @@ def test_materialization_must_match_the_exact_shard(tmp_path):
             session.pack("07", tmp_path / "out", materialization=wrong)
 
 
-def test_real_v11_shard_session_selects_alpha_root_and_plans_versioned_name(tmp_path, monkeypatch):
+@pytest.mark.parametrize("old_version", [2, 3])
+def test_real_v11_shard_session_selects_alpha_root_and_plans_versioned_name(
+    tmp_path, monkeypatch, old_version
+):
     """Full local DuckDB -> pack -> receipt -> opt-in plan, no network or upload."""
     from dataclasses import replace
     from pathlib import Path
@@ -212,13 +215,13 @@ def test_real_v11_shard_session_selects_alpha_root_and_plans_versioned_name(tmp_
         prepared = prepare_one_shard(session, "42", tmp_path / "out", pinned_inputs=pins)
         planned = plan_opt_in_v11_shard(session, prepared, pinned_inputs=pins)
         current = session.materialization_spec("42", input_sha1s=pins)
-        old = replace(current, packer_format_version=2)
+        old = replace(current, packer_format_version=old_version)
         obsolete = replace(prepared, materialization_id=old.materialization_id())
         if (
-            current.packer_format_version != 3
+            current.packer_format_version != 4
             or obsolete.materialization_id == planned.materialization_id
         ):
-            pytest.fail("test requires distinct producer v2 and v3 identities")
+            pytest.fail("test requires distinct obsolete and current producer identities")
 
         def forbidden(*args, **kwargs):
             pytest.fail("obsolete wire-1.1 receipt reached local file I/O")
@@ -623,15 +626,15 @@ def test_both_packers_decode_same_rfb_porte_from_local_parquet(tmp_path):
             if path == packed.path:
                 if meta["materialization"] != spec.meta_payload()["materialization"]:
                     pytest.fail("shard materialization differs from expected spec")
-                if spec.packer_format_version != 3:
-                    pytest.fail("producer semantic version must be 3")
+                if spec.packer_format_version != 4:
+                    pytest.fail("producer semantic version must be 4")
             elif "materialization" in meta:
                 pytest.fail("monolithic metadata must not attest shard materialization")
     if descriptors[0] != descriptors[1]:
         pytest.fail("packers disagree on wire descriptor")
 
 
-@pytest.mark.parametrize("version", [2, 3.0, 4])
+@pytest.mark.parametrize("version", [2, 3, 4.0, 5])
 def test_pack_rejects_wrong_producer_version_before_output(tmp_path, version):
     from dataclasses import replace
 

@@ -28,7 +28,7 @@ const date='2026-07',cnpj='33000167000101';
 const source='https://archive.org/download/ficha-2026-07/companies-33.zip/33/000/167.pb';
 const manifest={current:date,snapshots:[{date,files:{}}]};
 const base={cnpj,date,source,archiveUrl:'https://archive.org/download/ficha-2026-07/companies-33.zip',
-  partial:true};
+  partial:true,decoderProfile:'1.0.0',declaredWire:'1.0.0',wireProvenance:'declared'};
 
 test('renderizador distingue 404 de ausência no PB sem alegar integridade de todo o acervo',()=>{
   const doc=documentFor(),output=new Element();

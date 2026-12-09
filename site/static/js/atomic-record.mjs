@@ -134,29 +134,10 @@ export async function fetchAtomicRecord(manifest, date, input, {
   fetchImpl = fetch, decodeCompany, signal,
 } = {}) {
   const target = planAtomicRecord(manifest, date, input);
-  if (typeof decodeCompany !== 'function') throw new Error('Decoder Protobuf canônico obrigatório');
-  const response = await fetchImpl(target.memberUrl, {mode:'cors', signal});
-  const shared = {cnpj:target.cnpj, date:target.date, source:target.memberUrl,
-    archiveUrl:target.archiveUrl, wire:target.wire, declaredWire:target.declaredWire,
-    decoderProfile:target.decoderProfile, wireProvenance:target.wireProvenance,
-    producerSemantics:target.producerSemantics, partial:true};
-  // A 404 can mean a missing ZIP, shard or member; it cannot prove CNPJ absence.
-  if (response.status === 404) return {...shared, data:null,
-    state:'artifact-unavailable', httpStatus:404};
-  // A non-Range GET must receive the complete member, not a successful
-  // partial response (206), which can still contain decodable Protobuf.
-  if (response.status !== 200) throw new Error(`Consulta Protobuf indisponível: HTTP ${response.status}`);
-  // HTTP 200 from a non-Range GET cannot have partial-content semantics.
-  // Reject an unexpected Content-Range even if the body is decodable and
-  // its Content-Length matches, before interpreting any CNPJ as found/absent.
-  if (response.headers?.get?.('content-range') != null) {
-    try { void response.body?.cancel?.().catch(() => {}); } catch { /* Best-effort teardown. */ }
-    throw new Error('Resposta Protobuf HTTP 200 com Content-Range inesperado');
-  }
-  const bytes = await readBoundedMember(response);
-  let company;
-  try { company = decodeCompany(bytes); }
-  catch { throw new Error('Resposta Protobuf inválida ou incompatível'); }
+  return fetchPlannedRecord(target,{fetchImpl,decodeCompany,signal},selectV1Establishment);
+}
+function selectV1Establishment(company,target) {
+  const date=target.date;
   if (!company || company.cnpj_base_text ||
       String(company.cnpj_base ?? 0).padStart(8, '0') !== target.root) {
     throw new Error('Raiz Protobuf divergente ou wire textual incompatível');
@@ -199,8 +180,36 @@ export async function fetchAtomicRecord(manifest, date, input, {
     target.root + String(est.cnpj_ordem ?? 0).padStart(4, '0') +
     String(est.cnpj_dv ?? 0).padStart(2, '0') === target.cnpj);
   if (exact.length > 1) throw new Error('CNPJ duplicado dentro da raiz Protobuf');
-  if (exact.length === 0) return {...shared, data:null, state:'absent-in-snapshot'};
-  const est = exact[0];
+  if (exact.length === 0) return null;
+  return exact[0];
+}
+async function fetchPlannedRecord(target,{fetchImpl=fetch,decodeCompany,signal}={},select) {
+  const date=target.date;
+  if (typeof decodeCompany !== 'function') throw new Error('Decoder Protobuf canônico obrigatório');
+  const response = await fetchImpl(target.memberUrl, {mode:'cors', signal});
+  const shared = {cnpj:target.cnpj, date:target.date, source:target.memberUrl,
+    archiveUrl:target.archiveUrl, wire:target.wire, declaredWire:target.declaredWire,
+    decoderProfile:target.decoderProfile, wireProvenance:target.wireProvenance,
+    producerSemantics:target.producerSemantics, partial:true};
+  // A 404 can mean a missing ZIP, shard or member; it cannot prove CNPJ absence.
+  if (response.status === 404) return {...shared, data:null,
+    state:'artifact-unavailable', httpStatus:404};
+  // A non-Range GET must receive the complete member, not a successful
+  // partial response (206), which can still contain decodable Protobuf.
+  if (response.status !== 200) throw new Error(`Consulta Protobuf indisponível: HTTP ${response.status}`);
+  // HTTP 200 from a non-Range GET cannot have partial-content semantics.
+  // Reject an unexpected Content-Range even if the body is decodable and
+  // its Content-Length matches, before interpreting any CNPJ as found/absent.
+  if (response.headers?.get?.('content-range') != null) {
+    try { void response.body?.cancel?.().catch(() => {}); } catch { /* Best-effort teardown. */ }
+    throw new Error('Resposta Protobuf HTTP 200 com Content-Range inesperado');
+  }
+  const bytes = await readBoundedMember(response);
+  let company;
+  try { company = decodeCompany(bytes); }
+  catch { throw new Error('Resposta Protobuf inválida ou incompatível'); }
+  const est = select(company, target);
+  if (est === null) return {...shared, data:null, state:'absent-in-snapshot'};
   return {...shared, state:'found', data:{
     cnpj:target.cnpj,
     razao_social:company.razao_social || null,
@@ -219,4 +228,47 @@ export async function fetchAtomicRecord(manifest, date, input, {
     data_exclusao_simples:numericDate(est.data_exclusao_simples),
     data_opcao_mei:numericDate(est.data_opcao_mei),
   }};
+}
+
+import {planAtomicV11Root} from './atomic-v11-index.mjs';
+
+// 1.1 opt-in only. Do not change the default v1 planner or reader.
+export function validV11Cnpj(cnpj) {
+  if (!/^[A-Z0-9]{12}[0-9]{2}$/.test(cnpj) || /^(\d)\1{13}$/.test(cnpj)) return false;
+  const digits=[...cnpj].map(ch=>ch.charCodeAt(0)-48);
+  const dv=weights=>{const r=weights.reduce((sum,w,i)=>sum+w*digits[i],0)%11;return r<2?0:11-r;};
+  return digits[12]===dv([5,4,3,2,9,8,7,6,5,4,3,2])&&digits[13]===dv([6,5,4,3,2,9,8,7,6,5,4,3,2]);
+}
+function v11Identity(text, number, width) {
+  // Nonempty text is authoritative per company.proto; never coerce malformed text.
+  if (text!==undefined && text!==null && text!=='') {
+    if(typeof text!=='string'||text.length!==width||!/^[A-Z0-9]+$/.test(text)) throw Error('Identificador textual 1.1 inválido');
+    return text;
+  }
+  const n=number??0;
+  if(!Number.isSafeInteger(n)||n<0||n>=10**width) throw Error('Identificador numérico 1.1 inválido');
+  return String(n).padStart(width,'0');
+}
+export function selectV11Establishment(company,target) {
+  if(!company||v11Identity(company.cnpj_base_text,company.cnpj_base,8)!==target.root) throw Error('Raiz Protobuf divergente');
+  if(company.snapshot_yyyymm!==Number(target.date.replace('-',''))) throw Error('Competência divergente');
+  const list=company.estabelecimentos;
+  if(!Array.isArray(list)||!Object.hasOwn(company,'qtd_estabelecimentos')||!Number.isSafeInteger(company.qtd_estabelecimentos)||company.qtd_estabelecimentos!==list.length) throw Error('Quantidade de estabelecimentos inconsistente');
+  const seen=new Set();let exact=null;
+  for(const est of list){
+    if(!est||!Number.isSafeInteger(est.cnpj_dv)||est.cnpj_dv<0||est.cnpj_dv>99)throw Error('DV inválido');
+    const id=target.root+v11Identity(est.cnpj_ordem_text,est.cnpj_ordem,4)+String(est.cnpj_dv).padStart(2,'0');
+    if(!validV11Cnpj(id))throw Error('Dígitos verificadores de filial inválidos');
+    if(seen.has(id))throw Error('Estabelecimento duplicado');
+    seen.add(id);if(id===target.cnpj)exact=est;
+  }
+  return exact;
+}
+export function planAtomicV11Record(manifest,date,input) {
+  const cnpj=String(input??'').trim().replace(/[.\/\-\s]/g,'').replace(/[a-z]/g, ch => ch.toUpperCase());
+  if(!validV11Cnpj(cnpj))throw new CnpjInputError('CNPJ inválido: confira os dígitos verificadores');
+  return Object.freeze({...planAtomicV11Root(manifest,date,cnpj.slice(0,8)),cnpj});
+}
+export async function fetchAtomicV11Record(manifest,date,input,options={}) {
+  return fetchPlannedRecord(planAtomicV11Record(manifest,date,input),options,selectV11Establishment);
 }

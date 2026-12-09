@@ -1447,7 +1447,8 @@ def test_assert_roundtrip_passes_on_faithful_parquet(tmp_path):
         con.close()
 
 
-def test_write_cnpjs_parquet_handles_duplicate_cnae_codigo(tmp_path):
+@pytest.mark.parametrize("base", ["11111111", "A1111111", "Z1111111"])
+def test_write_cnpjs_parquet_handles_duplicate_cnae_codigo(tmp_path, base):
     """write_cnpjs_parquet must not crash if lookup_cnaes has duplicate codigos.
 
     Regression test for Kilo PR #28 review: DuckDB's MAP() throws on
@@ -1491,9 +1492,10 @@ def test_write_cnpjs_parquet_handles_duplicate_cnae_codigo(tmp_path):
         )
         con.execute(
             "INSERT INTO estabelecimento VALUES ("
-            "'11111111','0001','00','1','ACME','02','20200101','','','','20200101',"
+            "?,'0001','00','1','ACME','02','20200101','','','','20200101',"
             "'6201500','5611201',"
-            "'','','','','','','SP','3550308','','','','','','','','','')"
+            "'','','','','','','SP','3550308','','','','','','','','','')",
+            [base],
         )
         con.execute(
             "CREATE TABLE empresa (cnpj_basico VARCHAR, razao_social VARCHAR, "
@@ -1501,7 +1503,7 @@ def test_write_cnpjs_parquet_handles_duplicate_cnae_codigo(tmp_path):
             "capital_social VARCHAR, porte_empresa VARCHAR, "
             "ente_federativo_responsavel VARCHAR)"
         )
-        con.execute("INSERT INTO empresa VALUES ('11111111','ACME','','','0','','')")
+        con.execute("INSERT INTO empresa VALUES (?,'ACME','','','0','','')", [base])
         con.execute(
             "CREATE TABLE simples (cnpj_basico VARCHAR, opcao_simples VARCHAR, "
             "data_opcao_simples VARCHAR, data_exclusao_simples VARCHAR, "
@@ -1514,12 +1516,12 @@ def test_write_cnpjs_parquet_handles_duplicate_cnae_codigo(tmp_path):
         transform.write_cnpjs_parquet(con, out_path)
         assert out_path.exists()
 
-        descricoes = con.execute(
-            f"SELECT cnae_secundario_descricoes FROM '{out_path}' WHERE cnpj = '11111111000100'"
-        ).fetchone()[0]
-        # Whichever winning descricao GROUP BY picked, the lookup must
-        # have produced something non-empty for '5611201'.
-        assert descricoes == ["Restaurantes"]
+        rows = con.execute(
+            "SELECT DISTINCT cnpj, cnpj_base, razao_social, cnae_secundario_descricoes "
+            f"FROM '{out_path}'"
+        ).fetchall()
+        # Both identities survive; the existing duplicate lookup may fan out the join.
+        assert rows == [(base + "000100", base, "ACME", ["Restaurantes"])]
     finally:
         con.close()
 

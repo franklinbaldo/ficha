@@ -16,13 +16,23 @@ import shutil
 import sys
 import uuid
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from . import canonical_shadow, download, mirror, registry, sources, transform
+from . import (
+    canonical_shadow,
+    download,
+    mirror,
+    raw_preflight,
+    registry,
+    sources,
+    transform,
+    zip_admission,
+)
 from .sources import RemoteFile, is_valid_month
 
 _MANIFEST_FORMAT_VERSION = 1
@@ -123,17 +133,46 @@ def _paths(root: Path, part: int) -> dict[str, Path]:
     }
 
 
-def _copy_override(source: Path, target: Path) -> None:
+def _copy_override(
+    source: Path,
+    target: Path,
+    *,
+    validate: Callable[[Path], None] | None = None,
+) -> None:
     if not source.is_file():
         raise FileNotFoundError(source)
     target.parent.mkdir(parents=True, exist_ok=True)
-    if source.resolve() != target.resolve():
-        temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
-        try:
-            shutil.copy2(source, temporary)
-            os.replace(temporary, target)
-        finally:
-            temporary.unlink(missing_ok=True)
+    if source.resolve() == target.resolve():
+        if not zipfile.is_zipfile(target):
+            raise RuntimeError(f"local override is not a valid ZIP: {source}")
+        if validate is not None:
+            validate(target)
+        return
+    temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        shutil.copy2(source, temporary)
+        if not zipfile.is_zipfile(temporary):
+            raise RuntimeError(f"local override is not a valid ZIP: {source}")
+        if validate is not None:
+            validate(temporary)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _raw_cache_dir(raw_dir: Path, remote: RemoteFile, *, explicit_override: bool = False) -> Path:
+    """Bind complete and partial ZIPs to URL and acquisition origin.
+
+    Legacy flat and URL-only caches may contain an explicit override.
+    """
+    namespace = "explicit-overrides" if explicit_override else "remote-v2"
+    return raw_dir / namespace / hashlib.sha256(remote.url.encode("utf-8")).hexdigest()
+
+
+def _cache_acquisition_matches(acquisition: str, *, explicit_override: bool) -> bool:
+    if explicit_override:
+        return acquisition == "local-override"
+    return acquisition in ("downloaded", "range-resume", "local-cache")
 
 
 def _ensure_zip(
@@ -142,10 +181,12 @@ def _ensure_zip(
     *,
     zip_override: Path | None,
     client: httpx.Client | None,
+    validate_override: Callable[[Path], None] | None = None,
 ) -> tuple[Path, str]:
+    raw_dir = _raw_cache_dir(raw_dir, remote, explicit_override=zip_override is not None)
     target = raw_dir / remote.name
     if zip_override is not None:
-        _copy_override(zip_override, target)
+        _copy_override(zip_override, target, validate=validate_override)
         if not zipfile.is_zipfile(target):
             raise RuntimeError(f"local override is not a valid ZIP: {zip_override}")
         return target, "local-override"
@@ -157,9 +198,13 @@ def _ensure_zip(
     return result.path, "range-resume" if result.resumed else "downloaded"
 
 
-def _extract_one(zip_path: Path, extract_dir: Path) -> Path:
+def _extract_one(zip_path: Path, extract_dir: Path, *, admission_mode: str = "a") -> Path:
     shutil.rmtree(extract_dir, ignore_errors=True)
-    files = [path for path in transform.extract_zip(zip_path, extract_dir) if path.is_file()]
+    if admission_mode == "b":
+        extracted = zip_admission.extract_admitted_zip(zip_path, extract_dir)
+    else:
+        extracted = transform.extract_zip(zip_path, extract_dir)
+    files = [path for path in extracted if path.is_file()]
     if len(files) != 1:
         raise RuntimeError(
             f"{zip_path.name}: expected exactly one extracted CSV, got {len(files)}: "
@@ -191,9 +236,10 @@ def _reusable_manifest(
     remote: RemoteFile,
     sample_size: int,
     code: dict[str, str],
+    explicit_override: bool = False,
 ) -> dict[str, Any] | None:
     required = (
-        paths["raw_dir"] / remote.name,
+        _raw_cache_dir(paths["raw_dir"], remote, explicit_override=explicit_override) / remote.name,
         paths["output"],
         paths["quality"],
         paths["metrics"],
@@ -205,7 +251,7 @@ def _reusable_manifest(
         payload = _load_json(paths["manifest"])
         quality = _load_json(paths["quality"])
         expected = {
-            "source_zip": _sha256(paths["raw_dir"] / remote.name),
+            "source_zip": _sha256(required[0]),
             "output": _sha256(paths["output"]),
             "quality": _sha256(paths["quality"]),
             "metrics": _sha256(paths["metrics"]),
@@ -219,6 +265,9 @@ def _reusable_manifest(
             and payload["sample_size"] == sample_size
             and payload["source"]["name"] == remote.name
             and payload["source"]["url"] == remote.url
+            and _cache_acquisition_matches(
+                payload["source"]["acquisition"], explicit_override=explicit_override
+            )
             and payload["code"] == code
             and payload["source"]["zip"]["sha256"] == expected["source_zip"]
             and payload["output"]["sha256"] == expected["output"]
@@ -244,15 +293,26 @@ def run_historical_shadow(
     zip_override: Path | None = None,
     keep_extracted: bool = False,
     client: httpx.Client | None = None,
+    admission_mode: str = "a",
 ) -> HistoricalShadowResult:
     """Build or reuse one checksummed historical canonical shadow part."""
     remote = estabelecimento_remote(month, part)
+    if admission_mode not in ("a", "b"):
+        raise ValueError(f"unknown ZIP admission mode: {admission_mode!r}")
     if sample_size < 0:
         raise ValueError("sample_size must not be negative")
     root = root.resolve()
     root.mkdir(parents=True, exist_ok=True)
     paths = _paths(root, part)
     code = _code_fingerprints()
+    if admission_mode == "b":
+        code = {
+            **code,
+            "zip_admission_mode": "b",
+            "zip_admission_runtime": f"{sys.implementation.name}:{sys.version}:{sys.platform}",
+            "zip_admission": _sha256(Path(zip_admission.__file__).resolve()),
+            "raw_preflight": _sha256(Path(raw_preflight.__file__).resolve()),
+        }
 
     if not force:
         reusable = _reusable_manifest(
@@ -262,8 +322,15 @@ def run_historical_shadow(
             remote=remote,
             sample_size=sample_size,
             code=code,
+            explicit_override=zip_override is not None,
         )
-        if reusable is not None:
+        if reusable is not None and (
+            zip_override is None
+            or (
+                zip_override.is_file()
+                and _sha256(zip_override) == reusable["source"]["zip"]["sha256"]
+            )
+        ):
             return HistoricalShadowResult(
                 root,
                 paths["output"],
@@ -277,6 +344,23 @@ def run_historical_shadow(
     zip_path: Path | None = None
     csv_path: Path | None = None
     acquisition = "unknown"
+    attempted_override: dict[str, Any] | None = None
+
+    def admit_override(candidate: Path) -> None:
+        nonlocal csv_path, attempted_override
+        try:
+            csv_path = _extract_one(candidate, paths["extract_dir"], admission_mode="b")
+        except Exception:
+            # Record the rejected staged bytes, not a claim that the cache contains them.
+            try:
+                attempted_override = {
+                    "bytes": candidate.stat().st_size,
+                    "sha256": _sha256(candidate),
+                }
+            except OSError:
+                pass
+            raise
+
     paths["failure"].unlink(missing_ok=True)
     try:
         zip_path, acquisition = _ensure_zip(
@@ -284,8 +368,10 @@ def run_historical_shadow(
             paths["raw_dir"],
             zip_override=zip_override,
             client=client,
+            validate_override=admit_override if admission_mode == "b" else None,
         )
-        csv_path = _extract_one(zip_path, paths["extract_dir"])
+        if csv_path is None:
+            csv_path = _extract_one(zip_path, paths["extract_dir"], admission_mode=admission_mode)
         report = canonical_shadow.run_shadow_part(
             csv_path,
             paths["output"],
@@ -344,6 +430,8 @@ def run_historical_shadow(
             },
             "error": str(exc),
         }
+        if attempted_override is not None:
+            failure["source"]["attempted_override"] = attempted_override
         if zip_path is not None and zip_path.is_file():
             failure["source"]["zip"] = _checked_file(zip_path)
         if csv_path is not None and csv_path.is_file():
@@ -367,6 +455,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--zip", type=Path, help="Local ZIP override for smoke/offline runs")
     parser.add_argument("--keep-extracted", action="store_true")
+    parser.add_argument("--admission-mode", choices=("a", "b"), default="a")
     args = parser.parse_args(argv)
     try:
         result = run_historical_shadow(
@@ -377,6 +466,7 @@ def main(argv: list[str] | None = None) -> int:
             force=args.force,
             zip_override=args.zip,
             keep_extracted=args.keep_extracted,
+            admission_mode=args.admission_mode,
         )
     except (
         canonical_shadow.CanonicalValidationError,

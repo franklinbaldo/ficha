@@ -25,9 +25,10 @@ from pathlib import Path
 import httpx
 import internetarchive as ia
 
-from .mirror import item_id
+from .mirror import item_id, item_root
 from .remote_reuse import fetch_item_metadata
 from .sources import is_valid_month
+from .transform import _LOOKUP_KINDS
 
 _TRANSIENT_HEAD = frozenset({429, 500, 502, 503, 504})
 _HTTP_TIMEOUT = httpx.Timeout(connect=15.0, read=30.0, write=15.0, pool=15.0)
@@ -79,18 +80,30 @@ def descriptor_file_entries(descriptor: dict) -> dict[str, dict]:
             raise ValueError(f"production descriptor missing files.{key}")
         entries[name] = entry
     for kind, entry in lookups.items():
-        if not isinstance(kind, str) or not isinstance(entry, dict):
+        if kind not in _LOOKUP_KINDS or not isinstance(entry, dict):
             raise ValueError("invalid lookup entry in production descriptor")
         entries[f"lookups/{kind}.parquet"] = entry
     return entries
 
 
-def _sha1_file(path: Path) -> str:
-    h = hashlib.sha1(usedforsecurity=False)
+def _file_digests(path: Path) -> tuple[str, str]:
+    sha1 = hashlib.sha1(usedforsecurity=False)
+    sha256 = hashlib.sha256()
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
+            sha1.update(chunk)
+            sha256.update(chunk)
+    return sha1.hexdigest(), sha256.hexdigest()
+
+
+def _valid_sha256(value: object) -> str | None:
+    if (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(char in "0123456789abcdef" for char in value)
+    ):
+        return value
+    return None
 
 
 def local_output_paths(output_dir: Path, descriptor: dict) -> dict[str, Path]:
@@ -102,19 +115,23 @@ def local_output_paths(output_dir: Path, descriptor: dict) -> dict[str, Path]:
             raise FileNotFoundError(f"output missing before publication: {path}")
         expected_size = _positive_size(entries[name].get("size"))
         expected_sha1 = _valid_sha1(entries[name].get("sha1"))
+        expected_sha256 = _valid_sha256(entries[name].get("sha256"))
         actual_size = path.stat().st_size
-        actual_sha1 = (
-            _sha1_file(path) if expected_size is not None and actual_size == expected_size else None
+        actual_sha1, actual_sha256 = (
+            _file_digests(path) if actual_size == expected_size else (None, None)
         )
         if (
             expected_size is None
             or expected_sha1 is None
+            or expected_sha256 is None
             or actual_size != expected_size
             or actual_sha1 != expected_sha1
+            or actual_sha256 != expected_sha256
         ):
             raise OutputPublishError(
                 f"{name}: local bytes changed after production descriptor: "
-                f"size={actual_size}/{expected_size} sha1={actual_sha1}/{expected_sha1}"
+                f"size={actual_size}/{expected_size} sha1={actual_sha1}/{expected_sha1} "
+                f"sha256={actual_sha256}/{expected_sha256}"
             )
         paths[name] = path
     return paths
@@ -155,6 +172,7 @@ def classify_output_upload(
     metadata: dict | None,
     *,
     head_status: HeadStatus,
+    month: str | None = None,
 ) -> OutputUploadPlan:
     """Classifica uma fotografia remota sem fazer escrita."""
     entries = descriptor_file_entries(descriptor)
@@ -204,7 +222,10 @@ def classify_output_upload(
                 )
             continue
 
-        status = head_status(str(expected.get("url", "")))
+        # Probe the same month/name targeted by ia.upload, not a URL supplied
+        # by the descriptor (which may name a different remote object).
+        target_month = month if month is not None else descriptor.get("date")
+        status = head_status(f"{item_root(target_month)}/{name}")
         if status == 404:
             upload.append(name)
         elif status == 200 or status in _TRANSIENT_HEAD:
@@ -230,6 +251,7 @@ def wait_for_safe_output_plan(
     attempts: int = 30,
     interval_s: float = 10.0,
     sleep: Sleep = time.sleep,
+    month: str | None = None,
 ) -> OutputUploadPlan:
     if attempts < 1:
         raise ValueError("attempts must be >= 1")
@@ -239,6 +261,7 @@ def wait_for_safe_output_plan(
             descriptor,
             fetch_metadata(),
             head_status=head_status,
+            month=month,
         )
         if plan.mismatches:
             raise OutputPublishError(
@@ -284,6 +307,7 @@ def submit_outputs_fail_closed(
         head_status=head_status,
         attempts=attempts,
         interval_s=interval_s,
+        month=month,
     )
     if not plan.upload:
         return plan
@@ -298,6 +322,7 @@ def submit_outputs_fail_closed(
             expected = entries[name]
             expected_size = _positive_size(expected.get("size"))
             expected_sha1 = _valid_sha1(expected.get("sha1"))
+            expected_sha256 = _valid_sha256(expected.get("sha256"))
             snapshot = stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
             with paths[name].open("rb") as source:
                 for chunk in iter(lambda: source.read(1024 * 1024), b""):
@@ -308,14 +333,21 @@ def submit_outputs_fail_closed(
             snapshot.flush()
             snapshot.seek(0)
             digest = hashlib.sha1(usedforsecurity=False)
+            digest256 = hashlib.sha256()
             copied = 0
             for chunk in iter(lambda: snapshot.read(1024 * 1024), b""):
                 digest.update(chunk)
+                digest256.update(chunk)
                 copied += len(chunk)
-            if copied != expected_size or digest.hexdigest() != expected_sha1:
+            if (
+                copied != expected_size
+                or digest.hexdigest() != expected_sha1
+                or digest256.hexdigest() != expected_sha256
+            ):
                 raise OutputPublishError(
                     f"{name}: local bytes changed during upload snapshot: "
-                    f"size={copied}/{expected_size} sha1={digest.hexdigest()}/{expected_sha1}"
+                    f"size={copied}/{expected_size} sha1={digest.hexdigest()}/{expected_sha1} "
+                    f"sha256={digest256.hexdigest()}/{expected_sha256}"
                 )
             snapshot.seek(0)
             frozen[name] = snapshot
@@ -326,6 +358,7 @@ def submit_outputs_fail_closed(
             head_status=head_status,
             attempts=attempts,
             interval_s=interval_s,
+            month=month,
         )
         extra = set(plan.upload) - set(frozen)
         if extra:

@@ -148,7 +148,7 @@ def test_run_offline_complete_writes_durable_manifest(tmp_path):
 
     # Disk lifecycle: ZIP deleted after extraction, extracted/work cleaned
     # up after success -- only canonical output and evidence remain.
-    assert not any((root / "raw").glob("*.zip"))
+    assert not any((root / "raw").rglob("*.zip"))
     assert not (root / "extracted").exists()
     assert not (root / "work").exists()
     assert result.output_path.exists()
@@ -221,7 +221,7 @@ def test_multiple_zip_members_fail_with_durable_failure_evidence(tmp_path):
     assert len(failure["source"]["zip"]["sha256"]) == 64  # zip was checksummed before failing
     # The downloaded (copied-from-override) ZIP must not linger on disk just
     # because its own extraction failed.
-    assert not any((root / "raw").glob("*.zip"))
+    assert not any((root / "raw").rglob("*.zip"))
 
 
 def test_cli_rejects_malformed_zip_override(tmp_path):

@@ -26,6 +26,7 @@ import os
 import re
 import zipfile
 from contextlib import ExitStack
+from datetime import date
 from pathlib import Path
 from typing import Iterator
 
@@ -78,9 +79,13 @@ def _date(v) -> int:
     if v is None:
         return 0
     s = str(v).replace("-", "").strip()
-    if len(s) == 8 and s.isdigit() and s != "00000000":
-        return int(s)
-    return 0
+    if len(s) != 8 or not s.isascii() or not s.isdigit() or s[0] == "0":
+        return 0
+    try:
+        date(int(s[:4]), int(s[4:6]), int(s[6:]))
+    except ValueError:
+        return 0
+    return int(s)
 
 
 def _bool(v) -> bool:

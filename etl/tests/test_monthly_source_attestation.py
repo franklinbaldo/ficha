@@ -9,12 +9,15 @@ import argparse
 import copy
 import hashlib
 import json
+import zipfile
 from pathlib import Path
 
 import pytest
 
 from ficha_etl import monthly_sharded as cli
 from ficha_etl.monthly_source_bag_gate import EXPECTED_PARTS, _write_receipt
+from ficha_etl.raw_cohort import RawCohort
+from ficha_etl.sources import canonical_inventory
 
 
 def _receipt(month: str = "2026-07") -> dict:
@@ -271,3 +274,220 @@ def test_produce_invalidates_stale_success_before_extract_failure(
         cli.command_produce(args)
     assert json.loads(path.read_text())["status"] == "failed"
     assert not args.descriptor.exists()
+
+
+@pytest.mark.parametrize("scenario", ["local", "upload", "wrong_month", "wrong_run"])
+def test_produce_prepared_cohort_is_local_and_attempt_bound(tmp_path, monkeypatch, scenario):
+    monkeypatch.setenv("FICHA_SOURCE_RUN_ID", "test:run:7")
+    root = tmp_path / "staged"
+    root.mkdir()
+    staged = {}
+    for spec in canonical_inventory():
+        path = root / spec.name
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("data.csv", spec.name)
+        body = path.read_bytes()
+        staged[spec.name] = (path, len(body), hashlib.sha256(body).hexdigest())
+    cohort = RawCohort.from_staged(
+        "2026-08" if scenario == "wrong_month" else "2026-07",
+        "other-run" if scenario == "wrong_run" else "test:run:7",
+        root,
+        staged,
+    )
+    args = argparse.Namespace(
+        month="2026-07",
+        cache_dir=tmp_path / "cache",
+        output_dir=tmp_path / "output",
+        descriptor=tmp_path / "descriptor.json",
+        skip_raw_upload=scenario != "upload",
+        no_verify=True,
+        verify_sample_size=10,
+    )
+    calls = []
+
+    def forbid(*args, **kwargs):
+        pytest.fail("prepared cohort must not reach raw upload or credentials")
+
+    def transform(month, **kwargs):
+        calls.append("transform")
+        assert month == cohort.month
+        assert kwargs["cohort"] is cohort
+        for pin in cohort.pins:
+            with cohort.open_verified(pin.name) as handle:
+                assert hashlib.sha256(handle.read()).hexdigest() == pin.sha256
+        _write_receipt(cli._source_receipt_path(args.output_dir), _receipt())
+
+    monkeypatch.setattr(cli, "_require_safe_legacy_shard_upload", lambda: None)
+    monkeypatch.setattr(cli, "_require_secret", forbid)
+    monkeypatch.setattr(cli.upload, "stream_raw_zips_to_ia", forbid)
+    monkeypatch.setattr(cli.transform, "transform_snapshot", transform)
+    monkeypatch.setattr(cli, "run_monthly_gate", lambda *args: calls.append("key-gate"))
+    monkeypatch.setattr(cli, "build_production_descriptor", lambda *args: _descriptor())
+    if scenario == "local":
+        cli.command_produce(args, cohort=cohort)
+        assert calls == ["transform", "key-gate"]
+        descriptor = json.loads(args.descriptor.read_text())
+        assert descriptor["source_attestation"]["raw_upload_status"] == "pending"
+        assert descriptor["source_attestation"]["run_id"] == cohort.run_id
+        assert descriptor["source_attestation"]["local_cohort_sha256"] == cohort.identity
+        assert "raw_custody" not in descriptor
+        with pytest.raises(ValueError, match="raw source upload did not complete"):
+            cli._require_source_attestation(args.month, args.output_dir, descriptor)
+    else:
+        with pytest.raises(ValueError, match="prepared cohort requires"):
+            cli.command_produce(args, cohort=cohort)
+        assert calls == []
+        assert not args.descriptor.exists()
+        receipt = json.loads(cli._source_receipt_path(args.output_dir).read_text())
+        assert receipt["status"] == "failed"
+
+
+@pytest.mark.parametrize("when", ["before_last", "after_last"])
+def test_real_produce_rejects_mutated_cohort_and_stale_attestation(tmp_path, monkeypatch, when):
+    """Exercise the real producer-to-transform boundary, not a transform stub."""
+    out, receipt_path, old_descriptor = _prepare(tmp_path, monkeypatch)
+    args = argparse.Namespace(
+        month="2026-07",
+        cache_dir=tmp_path / "cache",
+        output_dir=out,
+        descriptor=tmp_path / "descriptor.json",
+        skip_raw_upload=True,
+        no_verify=True,
+        verify_sample_size=10,
+    )
+    args.descriptor.write_text(json.dumps(old_descriptor))
+    old_bytes = args.descriptor.read_bytes()
+    root = tmp_path / "staged"
+    root.mkdir()
+    staged = {}
+    for spec in canonical_inventory():
+        path = root / spec.name
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("data.csv", spec.name)
+        body = path.read_bytes()
+        staged[spec.name] = (path, len(body), hashlib.sha256(body).hexdigest())
+    cohort = RawCohort.from_staged(args.month, "test:run:7", root, staged)
+    last = cohort.pins[-1]
+    path = staged[last.name][0]
+    body = path.read_bytes()
+    changed = bytes([body[0] ^ 1]) + body[1:]
+    real_extract = cli.transform.extract_zip
+    extracted = []
+
+    def extract_and_mutate(handle, dest_dir):
+        result = real_extract(handle, dest_dir)
+        extracted.append(dest_dir.name)
+        if when == "after_last" and dest_dir.name == last.name:
+            path.write_bytes(changed)
+        return result
+
+    def forbid(*args, **kwargs):
+        pytest.fail("rejected cohort must not reach fetch, load, gate, descriptor or upload")
+
+    monkeypatch.setattr(cli.transform, "extract_zip", extract_and_mutate)
+    monkeypatch.setattr(cli.transform.fetcher_mod, "default_chain", forbid)
+    monkeypatch.setattr(cli.transform.duckdb, "connect", forbid)
+    monkeypatch.setattr(cli, "run_monthly_gate", forbid)
+    monkeypatch.setattr(cli, "build_production_descriptor", forbid)
+    monkeypatch.setattr(cli, "write_production_descriptor", forbid)
+    monkeypatch.setattr(cli, "_require_secret", forbid)
+    monkeypatch.setattr(cli.upload, "stream_raw_zips_to_ia", forbid)
+    if when == "before_last":
+        path.write_bytes(changed)
+
+    with pytest.raises(ValueError, match="cohort digest changed"):
+        cli.command_produce(args, cohort=cohort)
+
+    expected = cohort.pins[:-1] if when == "before_last" else cohort.pins
+    assert extracted == [pin.name for pin in expected]
+    assert json.loads(receipt_path.read_text())["status"] == "failed"
+    assert args.descriptor.read_bytes() == old_bytes
+    with pytest.raises(ValueError):
+        cli._require_source_attestation(args.month, out, old_descriptor)
+
+
+@pytest.mark.parametrize("failure", ["first", "last", "none"])
+def test_cli_stages_cohort_after_invalidating_receipt(tmp_path, monkeypatch, failure):
+    out, receipt_path, old_descriptor = _prepare(tmp_path, monkeypatch)
+    descriptor_path = tmp_path / "descriptor.json"
+    descriptor_path.write_text(json.dumps(old_descriptor))
+    old_bytes = descriptor_path.read_bytes()
+    root = tmp_path / "new-attempt"
+    calls = []
+
+    def forbid(*args, **kwargs):
+        pytest.fail("local cohort must not reach legacy fetch, credentials or upload")
+
+    def discover():
+        calls.append("discover")
+        assert json.loads(receipt_path.read_text())["status"] == "failed"
+        return "synthetic"
+
+    def stage(specs, month, token, target):
+        calls.append("stage")
+        assert target == root
+        assert month == "2026-07" and token == "synthetic"
+        assert json.loads(receipt_path.read_text())["status"] == "failed"
+        assert len(specs) == 37
+        staged = {}
+        for i, spec in enumerate(specs):
+            if (failure == "first" and i == 0) or (failure == "last" and i == 36):
+                raise RuntimeError("synthetic stage failure")
+            path = target / spec.name
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("data.csv", spec.name)
+            body = path.read_bytes()
+            staged[spec.name] = (path, len(body), hashlib.sha256(body).hexdigest())
+        return staged
+
+    def transform(month, **kwargs):
+        calls.append("transform")
+        cohort = kwargs["cohort"]
+        assert cohort.root == root
+        assert kwargs["cache_dir"] == root / "scratch"
+        assert cohort.run_id == "test:run:7" and len(cohort.pins) == 37
+        for pin in cohort.pins:
+            with cohort.open_verified(pin.name) as handle:
+                assert hashlib.sha256(handle.read()).hexdigest() == pin.sha256
+        _write_receipt(receipt_path, _receipt())
+
+    monkeypatch.setattr(cli.upstream, "discover_token", discover)
+    monkeypatch.setattr(cli.raw_preflight, "stage_all", stage)
+    monkeypatch.setattr(cli.transform, "transform_snapshot", transform)
+    monkeypatch.setattr(cli.transform.fetcher_mod, "default_chain", forbid)
+    monkeypatch.setattr(cli, "_require_secret", forbid)
+    monkeypatch.setattr(cli.upload, "stream_raw_zips_to_ia", forbid)
+    monkeypatch.setattr(cli, "run_monthly_gate", lambda *args: calls.append("gate"))
+    monkeypatch.setattr(cli, "build_production_descriptor", lambda *args: _descriptor())
+    argv = [
+        "produce",
+        "--month",
+        "2026-07",
+        "--output-dir",
+        str(out),
+        "--descriptor",
+        str(descriptor_path),
+        "--raw-cohort-dir",
+        str(root),
+        "--skip-raw-upload",
+        "--no-verify",
+    ]
+    if failure != "none":
+        with pytest.raises(RuntimeError, match="synthetic stage failure"):
+            cli.main(argv)
+        assert calls == ["discover", "stage"]
+        assert descriptor_path.read_bytes() == old_bytes
+        assert json.loads(receipt_path.read_text())["status"] == "failed"
+        with pytest.raises(ValueError):
+            cli._require_source_attestation("2026-07", out, old_descriptor)
+    else:
+        assert cli.main(argv) == 0
+        assert calls == ["discover", "stage", "transform", "gate"]
+        descriptor = json.loads(descriptor_path.read_text())
+        assert descriptor["source_attestation"]["raw_upload_status"] == "pending"
+        assert len(descriptor["source_attestation"]["local_cohort_sha256"]) == 64
+        assert len(list(root.glob("*.zip"))) == 37
+        with pytest.raises(FileExistsError):
+            cli.main(argv)
+        assert len(list(root.glob("*.zip"))) == 37
+        assert calls == ["discover", "stage", "transform", "gate"]

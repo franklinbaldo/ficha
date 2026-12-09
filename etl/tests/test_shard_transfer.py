@@ -276,7 +276,8 @@ def test_verify_all_shards_reports_incomplete_catalog_without_downloading():
         )
 
 
-def test_old_producer_receipt_refused_before_file_or_remote(tmp_path, monkeypatch):
+@pytest.mark.parametrize("old_version", [2, 3])
+def test_old_producer_receipt_refused_before_file_or_remote(tmp_path, monkeypatch, old_version):
     from dataclasses import replace
 
     from ficha_etl.shard_transfer import PreparedShard, submit_prepared_shard
@@ -284,7 +285,7 @@ def test_old_producer_receipt_refused_before_file_or_remote(tmp_path, monkeypatc
     session = _Session()
     pinned = pin_materialization_inputs(_Remote().metadata)
     current = _spec(session, pinned)
-    old = replace(current, packer_format_version=2)
+    old = replace(current, packer_format_version=old_version)
     prepared = PreparedShard(
         prefix="07",
         name="companies-07.zip",
@@ -311,3 +312,152 @@ def test_old_producer_receipt_refused_before_file_or_remote(tmp_path, monkeypatc
             )
     if session.pack_calls:
         pytest.fail("obsolete receipt caused repack")
+
+
+@pytest.mark.parametrize("visible", ["legacy", "versioned", "both", "neither"])
+def test_opt_in_v11_prepared_submit_namespace(tmp_path, visible):
+    from ficha_etl.shard_transfer import (
+        PreparedShard,
+        plan_opt_in_v11_shard,
+        submit_prepared_shard,
+    )
+
+    session = _Session()
+    session.wire_version = "1.1.0"
+    session.shard_by = "cnpj_base_prefix_or_base36_mod_100_v1"
+    remote = _Remote()
+    pinned = pin_materialization_inputs(remote.metadata)
+    spec = _spec(session, pinned)
+    data = b"versioned bytes"
+    path = tmp_path / "companies-07.zip"
+    path.write_bytes(data)
+    legacy = "companies-07.zip"
+    versioned = "wire-1.1/companies-07.zip"
+    prepared = plan_opt_in_v11_shard(
+        session,
+        PreparedShard("07", legacy, path, spec.materialization_id(), len(data), _sha1(data)),
+        pinned_inputs=pinned,
+    )
+    if visible in ("legacy", "both"):
+        remote.visible[legacy] = b"unrelated legacy bytes"
+    if visible in ("versioned", "both"):
+        remote.visible[versioned] = data
+    direct_calls = []
+    meta_calls = []
+    uploads = []
+
+    def direct(name):
+        direct_calls.append(name)
+        return remote.direct(name)
+
+    def meta(name):
+        meta_calls.append(name)
+        return _meta(spec)
+
+    def upload(name, stream):
+        uploads.append((name, stream.read()))
+
+    result = submit_prepared_shard(
+        session,
+        prepared,
+        pinned_inputs=pinned,
+        fetch_metadata=remote.metadata,
+        fetch_meta=meta,
+        fetch_direct=direct,
+        upload=upload,
+        opt_in_v11=True,
+    )
+    assert result.name == versioned
+    assert all(name == versioned for name in direct_calls + meta_calls)
+    if visible in ("versioned", "both"):
+        assert result.action is ShardTransferAction.VERIFIED
+        assert not uploads
+    else:
+        assert result.action is ShardTransferAction.SUBMITTED
+        assert uploads == [(versioned, data)]
+        assert direct_calls == [versioned, versioned]
+
+
+def test_opt_in_v11_verify_does_not_fall_back_to_legacy():
+    session = _Session()
+    session.wire_version = "1.1.0"
+    session.shard_by = "cnpj_base_prefix_or_base36_mod_100_v1"
+    remote = _Remote()
+    pinned = pin_materialization_inputs(remote.metadata)
+    spec = _spec(session, pinned)
+    legacy = "companies-07.zip"
+    versioned = "wire-1.1/companies-07.zip"
+    remote.visible[legacy] = b"legacy"
+    with pytest.raises(ShardPublishError, match="wire-1.1"):
+        verify_one_shard(
+            session,
+            "07",
+            pinned_inputs=pinned,
+            fetch_metadata=remote.metadata,
+            fetch_meta=lambda _: pytest.fail("legacy must not be read"),
+            opt_in_v11=True,
+        )
+    remote.visible[versioned] = b"versioned"
+    result = verify_one_shard(
+        session,
+        "07",
+        pinned_inputs=pinned,
+        fetch_metadata=remote.metadata,
+        fetch_meta=lambda name: _meta(spec) if name == versioned else pytest.fail(name),
+        opt_in_v11=True,
+    )
+    assert result.name == versioned
+    assert result.sha1 == _sha1(b"versioned")
+
+
+@pytest.mark.parametrize("mode", ["stale-match", "stale-mismatch", "wrong-receipt"])
+def test_opt_in_v11_direct_reconciliation_isolation(tmp_path, mode):
+    from ficha_etl.shard_transfer import PreparedShard, submit_prepared_shard
+
+    session = _Session()
+    session.wire_version = "1.1.0"
+    session.shard_by = "cnpj_base_prefix_or_base36_mod_100_v1"
+    remote = _Remote()
+    legacy = "companies-07.zip"
+    versioned = "wire-1.1/companies-07.zip"
+    remote.visible[legacy] = b"legacy"
+    pinned = pin_materialization_inputs(remote.metadata)
+    spec = _spec(session, pinned)
+    data = b"versioned bytes"
+    path = tmp_path / legacy
+    path.write_bytes(data)
+    prepared = PreparedShard(
+        "07",
+        legacy if mode == "wrong-receipt" else versioned,
+        path,
+        spec.materialization_id(),
+        len(data),
+        _sha1(data),
+    )
+    calls = []
+
+    def direct(name):
+        calls.append(name)
+        assert name == versioned
+        observed = b"wrong bytes" if mode == "stale-mismatch" else data
+        return LocalIdentity(size=len(observed), sha1=_sha1(observed))
+
+    def run():
+        return submit_prepared_shard(
+            session,
+            prepared,
+            pinned_inputs=pinned,
+            fetch_metadata=remote.metadata,
+            fetch_meta=lambda name: _meta(spec) if name == versioned else pytest.fail(name),
+            fetch_direct=direct,
+            upload=lambda *_: pytest.fail("an existing object must not be overwritten"),
+            opt_in_v11=True,
+        )
+
+    if mode == "stale-match":
+        assert run().action is ShardTransferAction.VERIFIED
+        assert calls == [versioned]
+    else:
+        with pytest.raises(ShardPublishError):
+            run()
+        assert calls == ([] if mode == "wrong-receipt" else [versioned])

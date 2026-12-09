@@ -72,7 +72,12 @@ def _mock_offline_inputs(monkeypatch: pytest.MonkeyPatch, *, alpha: bool) -> Non
     )
     monkeypatch.setattr(monthly_sharded, "_load_descriptor", lambda *_: {"date": month})
     monkeypatch.setattr(monthly_sharded, "materialization_inputs_from_descriptor", lambda _: {})
-    monkeypatch.setattr(monthly_sharded, "_load_all_receipts", lambda *_: receipts)
+
+    def load_receipts(_path, _month, *, opt_in_v11=False):
+        assert opt_in_v11 is False
+        return receipts
+
+    monkeypatch.setattr(monthly_sharded, "_load_all_receipts", load_receipts)
     monkeypatch.setattr(monthly_sharded, "ShardPackSession", lambda *_a: object())
     monkeypatch.setattr(monthly_sharded, "wait_for_descriptor_remote", lambda *_a, **_kw: {})
     monkeypatch.setattr(monthly_sharded, "verify_all_shards", lambda *_a, **_kw: verified)

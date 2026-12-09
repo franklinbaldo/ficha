@@ -107,7 +107,7 @@ def test_run_refuses_partial_source_set_before_downloading_anything(tmp_path):
                 client=client,
             )
 
-    assert not (tmp_path / "run").exists() or not any((tmp_path / "run" / "raw").glob("*.zip"))
+    assert not (tmp_path / "run").exists() or not any((tmp_path / "run" / "raw").rglob("*.zip"))
 
 
 def test_run_offline_complete_dataset_writes_durable_manifest(tmp_path):
@@ -195,7 +195,7 @@ def test_run_offline_complete_dataset_writes_durable_manifest(tmp_path):
 
     # Disk lifecycle: ZIPs deleted after extraction, extracted/work cleaned
     # up after success -- only the canonical output and evidence remain.
-    assert not any((root / "run" / "raw").glob("*.zip"))
+    assert not any((root / "run" / "raw").rglob("*.zip"))
     assert not (root / "run" / "extracted").exists()
     assert not (root / "run" / "work").exists()
     assert result.output_path.exists()
@@ -279,7 +279,7 @@ def test_multiple_zip_members_fail_with_durable_failure_evidence(tmp_path):
     # The downloaded (copied-from-override) ZIP that FAILED extraction must
     # not linger on disk just because its own extraction failed -- nor may
     # any earlier successfully-processed part's ZIP.
-    assert not any((root / "run" / "raw").glob("*.zip"))
+    assert not any((root / "run" / "raw").rglob("*.zip"))
 
 
 def test_cli_rejects_malformed_zip_override(tmp_path):

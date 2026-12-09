@@ -2,27 +2,17 @@
  * after a valid CNPJ and an explicitly declared archive shard are selected.
  * No Parquet engine or monolithic ZIP is used for this route.
  */
-import {fetchAtomicRecord, planAtomicRecord, readBoundedMember} from './atomic-record.mjs';
+import {fetchAtomicRecord, planAtomicRecord, fetchAtomicV11Record, planAtomicV11Record, readBoundedMember} from './atomic-record.mjs';
 
-const LOOKUP_LIMIT = 1024 * 1024;
+import {lookupPin, LOOKUP_LIMIT} from './catalog.mjs';
 const cache = new Map();
 
 export async function fetchSnapshotLookups(manifest, date, {
   fetchImpl = fetch, cacheMap = cache,
 } = {}) {
   const snapshot = manifest?.snapshots?.find(s => s?.date === date);
-  const url = snapshot?.files?.lookups?.url;
-  const expected = `https://archive.org/download/ficha-${date}/lookups.json`;
-  if (url !== expected) throw new Error('Lookup da competência ausente ou URL arquivística divergente');
-  if (!Number.isSafeInteger(snapshot.files.lookups.size) ||
-      snapshot.files.lookups.size < 1 || snapshot.files.lookups.size > LOOKUP_LIMIT) {
-    throw new Error('Tamanho do lookup não declarado ou fora do orçamento');
-  }
-  const sha256 = snapshot.files.lookups.sha256;
-  if (!/^[0-9a-f]{64}$/.test(sha256 ?? '')) {
-    throw new Error('SHA-256 do lookup ausente ou inválido no manifesto');
-  }
-  const cacheKey = url + '#' + sha256 + ':' + snapshot.files.lookups.size;
+  const {url, size, sha256} = lookupPin(snapshot?.files, date);
+  const cacheKey = url + '#' + sha256 + ':' + size;
   let promise = cacheMap.get(cacheKey);
   if (!promise) {
     promise = (async () => {
@@ -36,7 +26,7 @@ export async function fetchSnapshotLookups(manifest, date, {
         throw new Error('Lookup HTTP 200 com Content-Range inesperado');
       }
       const bytes = await readBoundedMember(response, LOOKUP_LIMIT);
-      if (bytes.byteLength !== snapshot.files.lookups.size) {
+      if (bytes.byteLength !== size) {
         throw new Error('Lookup com tamanho divergente do manifesto');
       }
       if (!globalThis.crypto?.subtle) throw new Error('SHA-256 indisponível neste navegador');
@@ -64,17 +54,23 @@ export async function fetchSnapshotLookups(manifest, date, {
 /** The decoder must originate from the generated web/src/generated/company.pb.js
  * bundle, never from an independent hand-coded Protobuf parser.
  */
-export async function fetchCompanyByCnpj(manifest, date, cnpj, {
+export function fetchCompanyByCnpj(manifest, date, cnpj, options={}) {
+  return fetchCompanyWithProfile(manifest,date,cnpj,options,planAtomicRecord,fetchAtomicRecord);
+}
+export function fetchCompanyV11ByCnpj(manifest, date, cnpj, options={}) {
+  return fetchCompanyWithProfile(manifest,date,cnpj,options,planAtomicV11Record,fetchAtomicV11Record);
+}
+async function fetchCompanyWithProfile(manifest, date, cnpj, {
   fetchImpl = fetch,
   loadDecoder = () => import('./company-decoder.mjs'),
   loadLookups = fetchSnapshotLookups,
   signal,
-} = {}) {
+} = {}, plan, read) {
   // Fail before fetching decoder or data on malformed CNPJ, absent month or bad URL.
-  planAtomicRecord(manifest, date, cnpj);
+  plan(manifest, date, cnpj);
   const {decodeCompany} = await loadDecoder();
   if (typeof decodeCompany !== 'function') throw new Error('Decoder canônico indisponível');
-  const result = await fetchAtomicRecord(manifest, date, cnpj,
+  const result = await read(manifest, date, cnpj,
     {fetchImpl, decodeCompany, signal});
   // HTTP 404 is inconclusive, not a company absence; skip secondary GETs.
   if (result.state !== 'found') return result;

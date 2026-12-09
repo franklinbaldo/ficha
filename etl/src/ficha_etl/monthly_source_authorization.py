@@ -43,6 +43,18 @@ def _expected_source_run_id() -> str | None:
     return None
 
 
+def require_custody_run_id() -> str:
+    """Resolve the explicit identity shared by authorized producer and consumers."""
+    if ("GITHUB_RUN_ID" in os.environ) != ("GITHUB_RUN_ATTEMPT" in os.environ):
+        raise ValueError("custody requires complete GitHub run and attempt identity")
+    if "GITHUB_RUN_ID" in os.environ and "FICHA_SOURCE_RUN_ID" in os.environ:
+        raise ValueError("FICHA_SOURCE_RUN_ID cannot override GitHub custody attempt")
+    run_id = _expected_source_run_id()
+    if run_id is None or not run_id.strip():
+        raise ValueError("custody requires explicit execution identity")
+    return run_id
+
+
 def _source_receipt_bytes(path: Path, month: str, run_id: str) -> bytes:
     """Validate a parsed-source gate receipt, NOT RFB ZIP authentication."""
     raw = path.read_bytes()
@@ -100,15 +112,8 @@ def _bind_source_receipt(month: str, output_dir: Path, descriptor: dict) -> None
     }
 
 
-def _require_source_attestation(
-    month: str,
-    output_dir: Path,
-    descriptor: dict,
-    *,
-    receipt_path: Path | None = None,
-    require_run_id: bool = False,
-) -> None:
-    """Refuse old/stale/failed source receipts BEFORE the upload entrypoint."""
+def _require_completed_source_binding(month: str, descriptor: dict) -> dict:
+    """Check the parsed-source binding, not independent raw custody."""
     entry = descriptor.get("source_attestation")
     if not isinstance(entry, dict) or (
         entry.get("schema") != "ficha-parsed-source-receipt-binding-v1"
@@ -121,6 +126,19 @@ def _require_source_attestation(
     # Never authorize the independent output uploader on a pending/failed raw run.
     if entry.get("raw_upload_status") != "complete":
         raise ValueError("raw source upload did not complete for this descriptor")
+    return entry
+
+
+def _require_source_attestation(
+    month: str,
+    output_dir: Path,
+    descriptor: dict,
+    *,
+    receipt_path: Path | None = None,
+    require_run_id: bool = False,
+) -> None:
+    """Refuse old/stale/failed source receipts BEFORE the upload entrypoint."""
+    entry = _require_completed_source_binding(month, descriptor)
     run_id = entry["run_id"]
     # Promotion must match the current Actions attempt independently of an
     # override that could replay a previous attempt's signed-looking receipt.

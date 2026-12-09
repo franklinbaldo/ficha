@@ -72,7 +72,8 @@ def _setup_remote(monkeypatch: pytest.MonkeyPatch, events: list[str], mutate) ->
         tick("before_metadata")
         return fetch()
 
-    def classify(_session, _prefix, _expected, _metadata, _fetch_meta):
+    def classify(_session, _prefix, _expected, _metadata, _fetch_meta, *, opt_in_v11=False):
+        assert opt_in_v11 is False
         tick("classify")
         return SimpleNamespace(
             state=ShardReuseState.ABSENT,
@@ -194,7 +195,8 @@ def test_remote_appears_during_snapshot_requires_fresh_preflight(
         observations.append(("metadata", remote_present))
         return fetch()
 
-    def classify(_session, _prefix, _expected, _metadata, _fetch_meta):
+    def classify(_session, _prefix, _expected, _metadata, _fetch_meta, *, opt_in_v11=False):
+        assert opt_in_v11 is False
         observations.append(("classify", remote_present))
         return SimpleNamespace(
             name=prepared.name,

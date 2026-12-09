@@ -21,6 +21,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ import duckdb
 import httpx
 
 from .cnpj import SHARD_BY
+from .manifest_json import loads_strict_manifest
 from .pack import SCHEMA_VERSION as COMPANIES_SCHEMA_VERSION
 from .mirror import (
     companies_shard_url,
@@ -335,12 +337,63 @@ def verify_snapshot_files(snapshot_entry: dict) -> list[str]:
     return broken
 
 
+def _require_v11_reader_shape(snapshot: dict) -> None:
+    """Match the opt-in catalogue's local structural and lookup contract."""
+    if not isinstance(snapshot, dict):
+        raise ValueError("invalid opt-in 1.1 snapshot")
+    date = snapshot.get("date")
+    if not isinstance(date, str) or re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", date) is None:
+        raise ValueError("invalid opt-in 1.1 month")
+    counts = snapshot.get("row_counts")
+    if counts is not None and not isinstance(counts, dict):
+        raise ValueError("invalid opt-in 1.1 row_counts")
+    files = snapshot.get("files")
+    if not isinstance(files, dict):
+        raise ValueError("invalid opt-in 1.1 files")
+    seen: set[str] = set()
+    for name, entry in files.items():
+        if not isinstance(entry, dict):
+            raise ValueError("invalid opt-in 1.1 file entry")
+        if "shards" not in entry:
+            keys = [name]
+        else:
+            shards = entry["shards"]
+            if not isinstance(shards, list):
+                raise ValueError("invalid opt-in 1.1 shard list")
+            keys = []
+            pattern = r"[0-9]{2}" if name == "companies" else r"[a-zA-Z0-9_-]{1,16}"
+            for shard in shards:
+                if (
+                    not isinstance(shard, dict)
+                    or not isinstance(shard.get("shard"), str)
+                    or re.fullmatch(pattern, shard["shard"]) is None
+                ):
+                    raise ValueError("invalid opt-in 1.1 shard identity")
+                keys.append(name + "/" + shard["shard"])
+        for key in keys:
+            if key in seen:
+                raise ValueError("duplicate opt-in 1.1 file identity")
+            seen.add(key)
+    pin = files.get("lookups")
+    if (
+        not isinstance(pin, dict)
+        or "shards" in pin
+        or pin.get("url") != lookups_url(date)
+        or type(pin.get("size")) is not int
+        or not 1 <= pin["size"] <= 1024 * 1024
+        or not isinstance(pin.get("sha256"), str)
+        or not _is_lower_hex(pin["sha256"], 64)
+    ):
+        raise ValueError("invalid opt-in 1.1 lookup pin")
+
+
 def _require_opt_in_v11_entry(snapshot_entry: dict) -> None:
     """Validate a complete, disjoint v1.1 index before any local mutation.
 
     This helper only prepares an opt-in LOCAL discovery file. It does not
     enable publication, upload, or remote verification of the 1.1 artifacts.
     """
+    _require_v11_reader_shape(snapshot_entry)
     files = snapshot_entry.get("files")
     if not isinstance(files, dict) or "companies_zip" in files:
         raise ValueError("opt-in 1.1 requires a sharded-only companies layer")
@@ -367,7 +420,8 @@ def _require_opt_in_v11_entry(snapshot_entry: dict) -> None:
         if (
             not isinstance(shard.get("size"), int)
             or isinstance(shard["size"], bool)
-            or shard["size"] <= 0
+            or not 1 <= shard["size"] <= 2**53 - 1
+            or "schema_version" in shard
             or not isinstance(shard.get("sha1"), str)
             or not _is_lower_hex(shard["sha1"], 40)
         ):
@@ -377,6 +431,8 @@ def _require_opt_in_v11_entry(snapshot_entry: dict) -> None:
 
 def update_manifest(manifest_path: Path, snapshot_entry: dict, *, opt_in_v11: bool = False) -> None:
     """Upsert a LOCAL index; default discovery stays strictly Protobuf v1."""
+    if not opt_in_v11 and manifest_path.name == "manifest-atomic-v1.1.json":
+        raise ValueError("reserved opt-in 1.1 manifest path")
     if opt_in_v11:
         if manifest_path.name != "manifest-atomic-v1.1.json" or manifest_path.is_symlink():
             raise ValueError("opt-in 1.1 must use a separate manifest-atomic-v1.1.json")
@@ -402,10 +458,19 @@ def update_manifest(manifest_path: Path, snapshot_entry: dict, *, opt_in_v11: bo
     month = snapshot_entry["date"]
 
     if manifest_path.exists():
-        manifest: dict = json.loads(manifest_path.read_text(encoding="utf-8"))
+        raw = manifest_path.read_text(encoding="utf-8")
+        manifest: dict = loads_strict_manifest(raw) if opt_in_v11 else json.loads(raw)
         if opt_in_v11:
+            if not isinstance(manifest, dict) or not isinstance(manifest.get("snapshots"), list):
+                raise ValueError("invalid opt-in 1.1 manifest")
+            seen_dates: set[str] = set()
             for existing in manifest["snapshots"]:
                 _require_opt_in_v11_entry(existing)
+                if existing["date"] in seen_dates:
+                    raise ValueError("duplicate opt-in 1.1 competence")
+                seen_dates.add(existing["date"])
+            if not seen_dates or manifest.get("current") != max(seen_dates):
+                raise ValueError("invalid opt-in 1.1 current watermark")
     else:
         log.info("manifest.json não existe — criando do zero")
         manifest = {"current": month, "snapshots": []}
@@ -419,7 +484,7 @@ def update_manifest(manifest_path: Path, snapshot_entry: dict, *, opt_in_v11: bo
     # index atomically. A partial write, flush or rename failure must leave
     # the old manifest byte-for-byte intact (or absent on first creation).
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+    payload = json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=not opt_in_v11) + "\n"
     staged_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(

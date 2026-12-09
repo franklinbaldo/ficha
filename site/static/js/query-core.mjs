@@ -12,7 +12,7 @@ const EXACT = `SELECT ${FIELDS} FROM cnpjs WHERE cnpj = ? LIMIT 1`;
 const BY_NAME = `SELECT ${FIELDS} FROM cnpjs WHERE razao_social ILIKE ? LIMIT 20`;
 
 /** Presentation punctuation is removable; letters must never become numbers. */
-export const stripCnpj = value => value.toUpperCase().replace(/[.\/\-\s]/g, '');
+export const stripCnpj = value => value.replace(/[a-z]/g, ch => ch.toUpperCase()).replace(/[.\/\-\s]/g, '');
 
 /** Matches the current Svelte home semantics, including name fallback. */
 export function planCompanyQuery(input) {

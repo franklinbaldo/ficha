@@ -168,6 +168,8 @@ def _validate_archive_url(url: httpx.URL, identifier: str, name: str) -> None:
 
 
 def _check_client(client: httpx.Client) -> None:
+    if client.is_closed:
+        raise RawReadbackError("raw readback requires an open client")
     # trust_env=False only disables *ambient* proxies. Explicit proxy= and
     # mounts= can still inject authentication into a CONNECT tunnel, beyond
     # the origin request headers inspected below. Fail closed on HTTPX

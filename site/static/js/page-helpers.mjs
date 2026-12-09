@@ -84,13 +84,14 @@ export function populateDateSelect(doc, select, manifest, selected) {
 
 /** Describe the selected reading profile, not a certification of producer bytes. */
 export function renderWireProvenance(doc, parent, result) {
-  const valid = result.decoderProfile === '1.0.0';
-  const declared = valid && result.declaredWire === '1.0.0' && result.wireProvenance === 'declared';
-  const assumed = valid && result.declaredWire === null && result.wireProvenance === 'legacy-assumed';
-  const declaration = declared ? 'versão 1.0.0 declarada no manifesto' :
+  const version = result.decoderProfile;
+  const valid = ['1.0.0','1.1.0'].includes(version);
+  const declared = valid && result.declaredWire === version && result.wireProvenance === 'declared';
+  const assumed = version === '1.0.0' && result.declaredWire === null && result.wireProvenance === 'legacy-assumed';
+  const declaration = declared ? 'versão ' + version + ' declarada no manifesto' :
     assumed ? 'versão não declarada no manifesto (legado assumido)' : 'declaração de versão não confirmada';
   const profile = valid ? 'perfil de leitura ' +
-    (result.state === 'artifact-unavailable' ? 'previsto ' : '') + '1.0.0' : 'perfil de leitura não confirmado';
+    (result.state === 'artifact-unavailable' ? 'previsto ' : '') + version : 'perfil de leitura não confirmado';
   const outcome = result.state === 'artifact-unavailable' ? ' (consulta inconclusiva)' : '';
   add(doc,parent,'p',result.date + ': ' + declaration + '; ' + profile + outcome +
     '; semântica do produtor não atestada.','fineprint');
