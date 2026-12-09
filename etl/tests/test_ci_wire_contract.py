@@ -64,6 +64,21 @@ ETL_CROSS_SELECTORS = frozenset(
 )
 
 
+# G634 consumes the finalized JS bundle on Linux only. Keep the shared
+# selectors on both jobs, with this exact additional suffix on Linux.
+G634_LINUX_ONLY_SELECTORS = (
+    "site/static/js/atomic-*.mjs",
+    "site/static/js/catalog.mjs",
+    "site/static/js/record.mjs",
+    "site/static/js/company-index-selection.mjs",
+    "site/scripts/**",
+    "site/config.toml",
+    "web/package.json",
+    "web/bun.lock",
+    "web/public/manifest*.json",
+)
+
+
 def _workflow() -> dict:
     return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 
@@ -90,8 +105,8 @@ def _assert_contract(workflow: dict) -> None:
 
     linux = _filters(workflow, "etl")
     windows = _filters(workflow, "etl-windows")
-    assert linux == windows, "Linux/Windows cross-wire selectors differ"
-    assert {pattern for pattern in linux if pattern.startswith("web/")} == ETL_CROSS_SELECTORS
+    assert linux == windows + list(G634_LINUX_ONLY_SELECTORS), "Unexpected Linux-only wire selectors"
+    assert {pattern for pattern in windows if pattern.startswith("web/")} == ETL_CROSS_SELECTORS
     for path in WEB_TO_PYTHON:
         assert _covers(linux, path), f"Python Test skipped for TS wire input: {path}"
     assert not _covers(linux, "web/src/pages/index.astro")
@@ -140,6 +155,7 @@ def test_jobs_checkout_and_assert_same_literal_source_sha() -> None:
         ("etl", "web/src/generated/company.pb.*"),
         ("etl", "web/src/lib/companies*.ts"),
         ("etl", "web/src/schemas/v1/manifest*.ts"),
+        *[("etl", pattern) for pattern in G634_LINUX_ONLY_SELECTORS],
     ],
 )
 def test_removing_cross_contract_selector_is_caught(job: str, pattern: str) -> None:
@@ -160,6 +176,7 @@ def test_removing_cross_contract_selector_is_caught(job: str, pattern: str) -> N
     [
         ("web", "etl/src/**"),
         ("etl", "web/src/lib/**"),
+        ("etl", "site/**"),
     ],
 )
 def test_added_broad_cross_selector_is_caught(job: str, broad_selector: str) -> None:
