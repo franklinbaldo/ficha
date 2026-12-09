@@ -13,6 +13,9 @@ export function shardV11(root) {
 
 export function validateAtomicV11Index(raw) {
   const manifest = validateManifest(raw);
+  if (manifest.snapshots.some(snapshot => snapshot.date > manifest.current)) {
+    throw new Error('Competência current 1.1 anterior à última publicada');
+  }
   for (const {date, files} of manifest.snapshots) {
     lookupPin(files, date);
     if (Object.hasOwn(files.lookups, 'shards')) throw new Error('Lookup 1.1 não pode ser particionado');

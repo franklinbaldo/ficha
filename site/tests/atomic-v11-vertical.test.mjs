@@ -37,3 +37,58 @@ test('índice 1.1 recusa lookup sem identidade antes de consultar empresa', asyn
     assert.equal(calls,0);
   }
 });
+
+const snapshot = date => ({
+  date, files: {
+    companies: {
+      schema_version: '1.1.0',
+      shard_by: 'cnpj_base_prefix_or_base36_mod_100_v1',
+      shards: Array.from({length:100}, (_, i) => {
+        const shard = String(i).padStart(2,'0');
+        return {shard, url: 'https://archive.org/download/ficha-' + date +
+          '/wire-1.1/companies-' + shard + '.zip', size:1, sha1:'a'.repeat(40)};
+      }),
+    },
+    lookups:{url:'https://archive.org/download/ficha-' + date + '/lookups.json',
+      size:1, sha256:'a'.repeat(64)},
+  },
+});
+const aug = snapshot('2026-08'), sep = snapshot('2026-09');
+const good = {current:sep.date, snapshots:[aug,sep]};
+const stale = {...good, current:aug.date};
+for (const [name, manifest, valid] of [
+  ['single', {current:aug.date, snapshots:[aug]}, true],
+  ['ascending', good, true],
+  ['descending', {...good, snapshots:[sep,aug]}, true],
+  ['stale ascending', stale, false],
+  ['stale descending', {...stale, snapshots:[sep,aug]}, false],
+  ['unknown', {...good,current:'2026-10'}, false],
+  ['empty', {...good,snapshots:[]}, false],
+]) {
+  test('opt-in watermark: ' + name, () => {
+    if (valid) assert.equal(validateAtomicV11Index(manifest),manifest);
+    else assert.throws(() => validateAtomicV11Index(manifest), /current/i);
+  });
+}
+for (const [name, manifest, month, expected] of [
+  ['default',good,null,sep.date],
+  ['explicit historical',good,aug.date,aug.date],
+  ['stale default',stale,null,null],
+  ['stale explicit',stale,sep.date,null],
+]) {
+  test('company selection: ' + name, async () => {
+    const calls = [];
+    const params = new URLSearchParams({indice:'1.1'});
+    if (month) params.set('competencia',month);
+    const pending = loadCompanySelection(params,{
+      loadLegacy: async () => {calls.push('legacy'); throw Error('unexpected legacy');},
+      loadV11: () => fetchAtomicV11Index({fetchImpl: async url => {
+        calls.push(url);
+        return new Response(JSON.stringify(manifest),{status:200});
+      }}),
+    });
+    if (expected === null) await assert.rejects(pending,/current/i);
+    else assert.equal((await pending).date,expected);
+    assert.deepEqual(calls,['/ficha/manifest-atomic-v1.1.json']);
+  });
+}
