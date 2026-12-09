@@ -98,8 +98,22 @@ def _valid_hex(value: object, length: int) -> bool:
     )
 
 
+def _unique_descriptor_object(pairs: list[tuple[str, object]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate descriptor key")
+        result[key] = value
+    return result
+
+
 def _load_descriptor(path: Path, month: str) -> dict:
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload = json.loads(
+        path.read_text(encoding="utf-8"), object_pairs_hook=_unique_descriptor_object
+    )
+    # Match the observed pending/envelope contract before passing the parsed
+    # object to an independent authority. This also catches float overflow.
+    json.dumps(payload, allow_nan=False)
     if not isinstance(payload, dict) or payload.get("date") != month:
         raise ValueError(f"descriptor {path} does not describe {month}")
     files = payload.get("files")
