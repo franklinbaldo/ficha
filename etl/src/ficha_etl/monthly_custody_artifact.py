@@ -44,6 +44,8 @@ def persist_observed_binding(
     if (directory / "pending.json").read_bytes() != pending:
         raise ValueError("pending artifact differs from observed production")
     envelope = build_bound_envelope(pending, observation, claims, authority=authority)
+    if (directory / "pending.json").read_bytes() != pending:
+        raise ValueError("pending artifact changed during authority confirmation")
     _write_new(directory / "observation.json", _json_bytes(asdict(observation)))
     target = directory / "authorized.json"
     _write_new(target, _json_bytes(envelope))
@@ -62,8 +64,10 @@ def require_transported_binding(
     pending = (directory / "pending.json").read_bytes()
     fields = json.loads((directory / "observation.json").read_bytes(), object_pairs_hook=_unique)
     names = {"month", "run_id", "cohort_sha256", "descriptor_sha256"}
-    if not isinstance(fields, dict) or set(fields) != names or any(
-        type(fields[key]) is not str or not fields[key] for key in names
+    if (
+        not isinstance(fields, dict)
+        or set(fields) != names
+        or any(type(fields[key]) is not str or not fields[key] for key in names)
     ):
         raise ValueError("invalid observation artifact")
     if not run_id or fields["month"] != month or fields["run_id"] != run_id:

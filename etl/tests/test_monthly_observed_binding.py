@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ficha_etl.monthly_custody_artifact import require_transported_binding
+from ficha_etl.monthly_custody_artifact import persist_observed_binding, require_transported_binding
 from ficha_etl.monthly_observed_binding import build_bound_envelope, require_bound_envelope
 from ficha_etl.raw_cohort_readback import ReadbackObservation
 
@@ -184,3 +184,26 @@ def test_first_job_persists_separate_bound_artifacts(tmp_path, monkeypatch, prod
     with pytest.raises(FileExistsError):
         job.produce_and_authorize(args, **options)
     assert calls == ["produce", "resolve"]
+
+
+def test_pending_changed_during_authority_confirmation(tmp_path, production):
+    pending, obs, claims, authority = production
+    path = tmp_path / "pending.json"
+    path.write_bytes(pending)
+    observation = ReadbackObservation(
+        obs.month, obs.run_id, obs.cohort_sha256, obs.descriptor_sha256
+    )
+
+    class MutatingAuthority:
+        def confirm_bound(self, **request):
+            approved = authority.confirm_bound(**request)
+            path.write_bytes(pending + b"\n")
+            return approved
+
+    with pytest.raises(ValueError, match="changed during authority confirmation"):
+        persist_observed_binding(
+            tmp_path, pending, observation, claims, authority=MutatingAuthority()
+        )
+    assert path.read_bytes() == pending + b"\n"
+    assert not (tmp_path / "authorized.json").exists()
+    assert not (tmp_path / "observation.json").exists()
