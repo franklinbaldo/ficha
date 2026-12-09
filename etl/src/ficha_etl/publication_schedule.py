@@ -18,7 +18,7 @@ from .manifest_json import loads_strict_manifest
 from .sources import is_valid_month
 
 PUBLICATION_BASELINE = "2026-06"
-_MONTH_RE = re.compile(r"\b\d{4}-(?:0[1-9]|1[0-2])\b")
+_MONTH_RE = re.compile(r"\b[0-9]{4}-(?:0[1-9]|1[0-2])\b")
 
 
 class PublicationGapError(RuntimeError):

@@ -163,3 +163,14 @@ def test_list_files_invalid_month():
 def test_file_url():
     url = upstream.file_url("TOK", "2026-04", "Empresas0.zip")
     assert url == ("https://arquivos.receitafederal.gov.br/public.php/webdav/2026-04/Empresas0.zip")
+
+
+@pytest.mark.parametrize("month", ["２０２６-08", "٢٠٢٦-08", "2０26-08"])
+def test_list_snapshots_ignores_non_ascii_year(monkeypatch, month):
+    body = PROPFIND_ROOT_XML.replace(b"2026-02", month.encode("utf-8"))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(207, content=body)
+
+    _patch_client(monkeypatch, handler)
+    assert upstream.list_snapshots("TOK") == ["2025-12", "2026-01"]

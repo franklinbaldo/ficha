@@ -66,7 +66,7 @@ def canonical_inventory() -> list[FileSpec]:
     return out
 
 
-_MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+_MONTH_RE = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")
 
 
 def is_valid_month(month: str) -> bool:

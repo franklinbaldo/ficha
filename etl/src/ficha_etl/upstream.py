@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -49,9 +48,6 @@ ENV_BASE_URL: Final = "FICHA_RFB_BASE_URL"
 _HTTP_TIMEOUT = httpx.Timeout(connect=15.0, read=60.0, write=15.0, pool=15.0)
 _TOKEN_PROBE_RETRIES: Final = 3
 _TOKEN_RETRY_SLEEP: Final = 2.0
-
-# Apenas pasta `YYYY-MM/` é considerada snapshot válido.
-_MONTH_DIR_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 _DAV_NS = "{DAV:}"
 
@@ -129,7 +125,7 @@ def list_snapshots(token: str, *, client: httpx.Client | None = None) -> list[st
         months: list[str] = []
         for href in _hrefs(body):
             name = href.rstrip("/").rsplit("/", 1)[-1]
-            if _MONTH_DIR_RE.fullmatch(name):
+            if is_valid_month(name):
                 months.append(name)
         return sorted(set(months))
     finally:

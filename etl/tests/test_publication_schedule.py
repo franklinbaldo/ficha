@@ -180,3 +180,12 @@ def test_v11_manifest_strict_json_shared_by_selector_and_writer(
     with pytest.raises(ValueError):
         update_manifest(index, snapshot, opt_in_v11=True)
     assert index.read_bytes() == invalid
+
+
+@pytest.mark.parametrize("month", ["２０２６-08", "٢٠٢٦-08", "2０26-08"])
+def test_schedule_rejects_non_ascii_year(month: str) -> None:
+    assert parse_available_months(f"2026-08 {month}") == ("2026-08",)
+    with pytest.raises(ValueError, match="current must be YYYY-MM"):
+        next_publication_month(month, ["2026-09"])
+    with pytest.raises(ValueError, match="invalid available months"):
+        next_publication_month("2026-07", [month])

@@ -41,3 +41,8 @@ def test_is_valid_month_rejects_bad(bad: str):
 @pytest.mark.parametrize("good", ["2024-01", "2024-12", "2026-04"])
 def test_is_valid_month_accepts_good(good: str):
     assert sources.is_valid_month(good) is True
+
+
+@pytest.mark.parametrize("month", ["２０２６-08", "٢٠٢٦-08", "2０26-08"])
+def test_is_valid_month_rejects_non_ascii_year(month: str):
+    assert not sources.is_valid_month(month)
