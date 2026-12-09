@@ -231,19 +231,16 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         payload = json.loads(descriptor.read_bytes())
         assert payload["source_attestation"]["raw_upload_status"] == "pending"
         assert payload["source_attestation"]["local_cohort_sha256"] == transformed[0].identity
-        assert payload["row_counts"] == {
-            key: 10 for key in cli._STANDARD_FILE_NAMES if key != "lookups"
-        }
-        entries = {
-            cli._STANDARD_FILE_NAMES[key]: entry for key, entry in payload["files"].items()
-        }
-        entries.update(
-            {f"lookups/{kind}.parquet": entry for kind, entry in payload["lookups"].items()}
-        )
+        expected_counts = {key: 10 for key in cli._STANDARD_FILE_NAMES if key != "lookups"}
+        assert payload["row_counts"] == expected_counts
+        entries = {}
+        for key, entry in payload["files"].items():
+            entries[cli._STANDARD_FILE_NAMES[key]] = entry
+        for kind, entry in payload["lookups"].items():
+            entries[f"lookups/{kind}.parquet"] = entry
+        paths = {path.relative_to(out).as_posix() for path in out.rglob("*") if path.is_file()}
         assert len(entries) == 14
-        assert set(entries) == {
-            path.relative_to(out).as_posix() for path in out.rglob("*") if path.is_file()
-        }
+        assert set(entries) == paths
         for name, entry in entries.items():
             body = (out / name).read_bytes()
             assert entry["size"] == len(body)
