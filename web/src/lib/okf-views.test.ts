@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Field, List, Utf8, vectorFromArray } from 'apache-arrow';
 import { EstabelecimentoSchema as PublicV1CnpjSchema } from '../schemas/v1/estabelecimento';
 import { RaizSchema as PublicV1RaizSchema } from '../schemas/v1/raiz';
+import { benchmarkOkfConvenienceView } from './okf-benchmark';
 import { okfParquetRowSchemas } from './okf-row-schemas';
 import { SocioSchema as PublicV1SocioSchema } from '../schemas/v1/socio';
 import {
@@ -445,6 +446,44 @@ describe('OKF convenience views', () => {
       ])).toThrow(/returned invalid Cnpj row/);
     }
     expect(materializeOkfPreviewRow(cnpjWholeRow, fields)).toEqual(cnpjWholeRow);
+  });
+
+  it('benchmarks all three samples with Arrow LIST values and preserves strict rejection', async () => {
+    const list = new List(new Field('item', new Utf8(), true));
+    const codes = vectorFromArray([['6201501'], [], [null]], list);
+    const descriptions = vectorFromArray([['Exemplo'], [], ['Exemplo']], list);
+    const fields = [
+      new Field('cnae_secundario_codigos', list),
+      new Field('cnae_secundario_descricoes', list),
+    ];
+    const table = (index: number) => ({
+      schema: { fields },
+      toArray: () => [{
+        toJSON: () => ({
+          ...cnpjWholeRow,
+          cnae_secundario_codigos: codes.get(index),
+          cnae_secundario_descricoes: descriptions.get(index),
+        }),
+      }],
+    });
+    const query = vi.fn()
+      .mockResolvedValueOnce(table(0))
+      .mockResolvedValueOnce(table(1))
+      .mockResolvedValueOnce(table(0));
+    const close = vi.fn().mockResolvedValue(undefined);
+    const db = {
+      connect: vi.fn().mockResolvedValue({ query, close }),
+    } as unknown as Parameters<typeof benchmarkOkfConvenienceView>[0];
+    const result = await benchmarkOkfConvenienceView(db, 'empresas_ativas', 3);
+    expect(result.samplesMs).toHaveLength(3);
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(close).toHaveBeenCalledTimes(3);
+
+    query.mockResolvedValueOnce(table(2));
+    await expect(benchmarkOkfConvenienceView(db, 'empresas_ativas', 3))
+      .rejects.toThrow(/cnae_secundario_codigos/);
+    expect(query).toHaveBeenCalledTimes(4);
+    expect(close).toHaveBeenCalledTimes(4);
   });
 
   it('fails closed for unknown view names', () => {
