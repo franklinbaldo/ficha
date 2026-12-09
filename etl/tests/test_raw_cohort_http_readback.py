@@ -129,6 +129,17 @@ def test_cohort_http_readback_checkpoint(tmp_path):
             assert descriptor_path.read_bytes() == raw
 
         write_production_descriptor(descriptor_path, descriptor)
+        requests.clear()
+        with httpx.Client(
+            transport=httpx.MockTransport(handler),
+            trust_env=False,
+            headers={"Authorization": "synthetic"},
+        ) as invalid_client:
+            with pytest.raises(RawReadbackError, match="unauthenticated client"):
+                consume_and_observe_descriptor(
+                    invalid_client, cohort, descriptor_path, descriptor_checkpoint, forbid_consume
+                )
+        assert not requests and not descriptor_checkpoint.exists()
         for _ in range(2):
             raw = descriptor_path.read_bytes()
             requests.clear()
