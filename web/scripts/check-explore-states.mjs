@@ -43,6 +43,11 @@ export async function checkExploreStates(browser,base,viewport) {
       await Promise.all([arrival,page.goto(requested,{waitUntil:'domcontentloaded'})]);
       const state=page.locator('#explorar-estado'),date=page.locator('#explorar-competencia');
       const filter=page.locator('#explorar-filtro'),kind=page.locator('#explorar-serie');
+      const archive=page.locator('#explorar-acervo');
+      const assertArchiveLink=async(date='')=>{
+        assert.equal(await archive.getAttribute('href'),'/ficha/acervo/'+(date?'?competencia='+date:''));
+        assert.equal(await archive.textContent(),date?'Conferir o catálogo de '+date:'Conferir o catálogo completo');
+      };
       const outputs=['contador','grafico','serie-grafico'].map(id=>page.locator('#explorar-'+id));
       const disabled=()=>Promise.all([date,filter,kind].map(control=>control.isDisabled()));
       const empty=async()=>assert.deepEqual(await Promise.all(outputs.map(x=>x.textContent())),['','','']);
@@ -50,8 +55,10 @@ export async function checkExploreStates(browser,base,viewport) {
       assert.equal(await state.textContent(),'Lendo o manifesto…',name);
       assert.deepEqual(await disabled(),[true,true,true],name+' loading');
       await empty();
+      await assertArchiveLink();
       release();
       await page.waitForFunction(()=>document.querySelector('#explorar-estado')?.dataset.kind==='error');
+      await assertArchiveLink();
       if(!positive) {
         assert.match(await state.textContent(),/Exploração indisponível/);
         assert.equal(await date.getAttribute('aria-invalid'),null);
@@ -85,6 +92,7 @@ export async function checkExploreStates(browser,base,viewport) {
           assert.match(await outputs[2].textContent(),/Não declarado/);
         }
         await date.selectOption('2026-06');
+        await assertArchiveLink('2026-06');
         assert.equal(await date.getAttribute('aria-invalid'),'false');
         assert.equal(await date.getAttribute('aria-describedby'),null);
         assert.deepEqual(await disabled(),[false,false,name==='no-series'],name);
@@ -97,11 +105,13 @@ export async function checkExploreStates(browser,base,viewport) {
         const bar=page.locator('.asset-row').filter({hasText:'socios'}).locator('.asset-bar');
         const before=await bar.evaluate(el=>el.style.width);
         await filter.fill('socios');
+        await assertArchiveLink('2026-06');
         assert.doesNotMatch(await outputs[1].textContent(),/cnpjs/);
         assert.equal(await bar.evaluate(el=>el.style.width),before);
         assert.equal(page.url(),recoveredUrl,'filter must not rewrite the link');
         assert.equal(await state.getAttribute('data-kind'),'info');
         await date.selectOption('2026-07');
+        await assertArchiveLink('2026-07');
         assert.equal(await state.getAttribute('data-kind'),'info');
         assert.deepEqual(query().getAll('competencia'),['2026-07']);
         assert.equal(query().get('keep'),'1');

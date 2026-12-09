@@ -287,10 +287,17 @@ export async function mountExplore(doc,{loadManifest=fetchManifest}={}) {
   const counter=byId(doc,'explorar-contador');
   const kindSelect=byId(doc,'explorar-serie'), series=byId(doc,'explorar-serie-grafico');
   if(![select,filter,state,output,counter,kindSelect,series].every(Boolean)) return;
+  const archiveLink=byId(doc,'explorar-acervo');
+  const linkToArchive=(date='')=>{
+    if(!archiveLink) return;
+    archiveLink.href=BASE+'acervo/'+(date?'?competencia='+encodeURIComponent(date):'');
+    archiveLink.textContent=date?'Conferir o catálogo de '+date:'Conferir o catálogo completo';
+  };
   let active=false;
   const disable=()=>{ active=false; select.disabled=filter.disabled=kindSelect.disabled=true; };
   const fail=error=>{
     disable();
+    linkToArchive();
     select.removeAttribute('aria-invalid');
     select.removeAttribute('aria-describedby');
     select.replaceChildren(); kindSelect.replaceChildren();
@@ -298,6 +305,7 @@ export async function mountExplore(doc,{loadManifest=fetchManifest}={}) {
     counter.textContent=''; filter.value='';
     status(state,'Exploração indisponível: '+error.message,true);
   };
+  linkToArchive();
   disable();
   try{
     const manifest=await loadManifest();
@@ -335,6 +343,7 @@ export async function mountExplore(doc,{loadManifest=fetchManifest}={}) {
     };
     const commitPaint=(message,updateUrl=true)=>{
       if(updateUrl) setParams({competencia:select.value});
+      linkToArchive(select.value);
       select.setAttribute('aria-invalid','false');
       select.removeAttribute('aria-describedby');
       status(state,message+reference);
