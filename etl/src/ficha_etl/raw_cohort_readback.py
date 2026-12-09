@@ -141,6 +141,12 @@ def _pending_descriptor_digest(cohort: RawCohort, raw: bytes) -> str:
         or source.get("raw_upload_status") != "pending"
     ):
         raise ValueError("descriptor lacks matching pending local cohort binding")
+    # Historical descriptors may lack the preimage; new producers persist it.
+    # Never record an observation whose transported inventory contradicts its digest.
+    if "local_cohort" in source:
+        preimage = json.dumps(source["local_cohort"], sort_keys=True, separators=(",", ":"))
+        if hashlib.sha256(preimage.encode()).hexdigest() != cohort.identity:
+            raise ValueError("descriptor local cohort preimage disagrees with pins")
     return hashlib.sha256(raw).hexdigest()
 
 

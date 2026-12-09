@@ -83,6 +83,7 @@ def test_cohort_http_readback_checkpoint(tmp_path):
             "month": cohort.month,
             "run_id": cohort.run_id,
             "local_cohort_sha256": cohort.identity,
+            "local_cohort": cohort.identity_payload(),
             "raw_upload_status": "pending",
         }
         descriptor = {"date": cohort.month, "source_attestation": source}
@@ -113,6 +114,34 @@ def test_cohort_http_readback_checkpoint(tmp_path):
 
         def forbid_consume(*args):
             pytest.fail("invalid pending descriptor reached consumer")
+
+        preimage = cohort.identity_payload()
+        pins = preimage["pins"]
+        wrong_preimages = (
+            None,
+            [],
+            {**preimage, "month": "2026-07"},
+            {**preimage, "run_id": "other-run"},
+            {**preimage, "pins": list(reversed(pins))},
+            {**preimage, "pins": pins[:-1]},
+            {**preimage, "pins": [*pins[:-1], [*pins[-1][:2], "0" * 64]]},
+            {**preimage, "pins": [[pins[0][0], float(pins[0][1]), pins[0][2]], *pins[1:]]},
+        )
+        for wrong in wrong_preimages:
+            requests.clear()
+            write_production_descriptor(
+                descriptor_path,
+                {**descriptor, "source_attestation": {**source, "local_cohort": wrong}},
+            )
+            with pytest.raises(ValueError, match="preimage disagrees"):
+                observe_descriptor_http_readback(
+                    client, cohort, descriptor_path, descriptor_checkpoint
+                )
+            with pytest.raises(ValueError, match="preimage disagrees"):
+                consume_and_observe_descriptor(
+                    client, cohort, descriptor_path, descriptor_checkpoint, forbid_consume
+                )
+            assert not requests and not descriptor_checkpoint.exists()
 
         for raw in malformed:
             requests.clear()
