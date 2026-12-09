@@ -16,7 +16,7 @@ from ficha_etl.monthly_custody_artifact import require_transported_binding
 from ficha_etl.monthly_source_bag_gate import EXPECTED_PARTS, _write_receipt
 from ficha_etl.raw_cohort_readback import consume_and_observe_descriptor
 from ficha_etl.raw_readback import RawReadbackError
-from test_transform import ESTABELECIMENTO_ROWS, _build_full_fixture_zips, _zip_with_csv
+from .test_transform import ESTABELECIMENTO_ROWS, _build_full_fixture_zips, _zip_with_csv
 
 
 # Fixed independent oracle from G630: the DVs are not computed by production code.
@@ -106,13 +106,11 @@ def _assert_dry_run_relations(out, payload):
             [str(out / "raizes.parquet")],
         ).fetchall()
         assert roots == [(root, 5, 4) for root in _DRY_ROOTS]
-        expected_counts = {
-            key: con.execute(
-                "SELECT count(*) FROM read_parquet(?)", [str(out / name)]
-            ).fetchone()[0]
-            for key, name in cli._STANDARD_FILE_NAMES.items()
-            if name.endswith(".parquet")
-        }
+        expected_counts = {}
+        for key, name in cli._STANDARD_FILE_NAMES.items():
+            if name.endswith(".parquet"):
+                result = con.execute("SELECT count(*) FROM read_parquet(?)", [str(out / name)])
+                expected_counts[key] = result.fetchone()[0]
     assert payload["row_counts"] == expected_counts
     assert expected_counts["cnpjs"] == 10
     assert expected_counts["raizes"] == expected_counts["socios"] == 2
@@ -358,9 +356,10 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         source_receipt = json.loads(source)
         assert source_receipt["status"] == "ok"
         assert source_receipt["parsed_source_rows"] == source_receipt["produced_rows"] == 10
-        assert {part["zip_name"]: part["parsed_csv_rows"] for part in source_receipt["parts"]} == {
-            name: 1 for name in EXPECTED_PARTS
-        }
+        part_rows = {}
+        for part in source_receipt["parts"]:
+            part_rows[part["zip_name"]] = part["parsed_csv_rows"]
+        assert part_rows == {name: 1 for name in EXPECTED_PARTS}
         attestation = payload["source_attestation"]
         assert attestation["receipt_sha256"] == hashlib.sha256(source).hexdigest()
         assert attestation["cnpjs_sha256"] == payload["files"]["cnpjs"]["sha256"]
