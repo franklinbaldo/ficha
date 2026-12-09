@@ -201,3 +201,45 @@ test('links analíticos preservam competência da sessão, não a do catálogo f
     assert.deepEqual([fetches,queries],[1,2]);
   }
 });
+
+for (const phase of ['attach', 'query']) {
+  for (const mode of ['dispose', 'dispose rejects', 'legacy terminate']) {
+    test('recupera sessão nominal após falha de '+phase+' / '+mode, async () => {
+      const {nodes,documentRef}=mockDOM();
+      const primary=Error('primary '+phase), events=[];
+      let created=0, fetched=0;
+      mountSearch({documentRef,fetchDataset:async()=>{fetched++;return dataset;},
+        probeRange:async()=>{},createEngine:async()=>{
+          const id=++created;events.push('create '+id);
+          const close=async()=>{events.push('close '+id);if(mode==='dispose rejects')throw Error('secondary');};
+          return {db:{id,terminate:close},duckdb:{},...(mode==='legacy terminate'?{}:{dispose:close})};
+        },
+        attach:async db=>{if(db.id===1&&phase==='attach')throw primary;},
+        query:async db=>{if(db.id===1&&phase==='query')throw primary;return [{cnpj:'33000167000101'}];}
+      });
+      nodes['busca-termo'].value='Empresa Alfa';
+      await nodes['busca-form'].dispatch('submit');
+      assert.match(nodes['consulta-estado'].textContent,new RegExp('primary '+phase));
+      assert.equal(nodes['busca-enviar'].attributes['aria-disabled'],undefined);
+      await nodes['busca-form'].dispatch('submit');
+      assert.match(nodes['consulta-estado'].textContent,/1 resultado encontrado/);
+      assert.deepEqual(events,['create 1','close 1','create 2']);
+      assert.deepEqual([created,fetched],[2,2]);
+      await nodes['busca-form'].dispatch('submit');
+      assert.deepEqual([created,fetched],[2,2]);
+    });
+  }
+}
+test('busca nominal informa limite sem alegar total de resultados',async()=>{
+  const {nodes,documentRef}=mockDOM();
+  let count=20;
+  mountSearch({documentRef,fetchDataset:async()=>dataset,probeRange:async()=>{},
+    createEngine:async()=>({db:{},duckdb:{}}),attach:async()=>{},
+    query:async()=>Array.from({length:count},()=>({cnpj:'33000167000101'}))});
+  nodes['busca-termo'].value='Empresa Alfa';
+  await nodes['busca-form'].dispatch('submit');
+  assert.match(nodes['consulta-estado'].textContent,/20 resultados exibidos.*pode haver mais/);
+  count=19;
+  await nodes['busca-form'].dispatch('submit');
+  assert.match(nodes['consulta-estado'].textContent,/19 resultados encontrados/);
+});

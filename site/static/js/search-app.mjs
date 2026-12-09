@@ -61,6 +61,22 @@ export function mountSearch({
     throw new Error('Formulário de consulta SSG incompleto');
   }
 
+  // Prefer the owned-worker disposal from the shared runtime (#537).
+  async function discardEngine(engine) {
+    try {
+      if (engine.dispose) await engine.dispose();
+      else {
+        // Legacy runtime: bounded cooperative termination, not worker ownership.
+        let timer;
+        try {
+          await Promise.race([
+            Promise.resolve().then(() => engine.db.terminate?.()),
+            new Promise(resolve => { timer = setTimeout(resolve, 1000); }),
+          ]);
+        } finally { clearTimeout(timer); }
+      }
+    } catch { /* Preserve the original query error. */ }
+  }
   let sessionPromise;
   let active = false;
   let inputVersion = 0;
@@ -113,7 +129,7 @@ export function mountSearch({
         try {
           await attach(engine.db, dataset, engine.duckdb);
         } catch (error) {
-          await engine.db.terminate?.();
+          await discardEngine(engine);
           throw error;
         }
         return { ...engine, dataset };
@@ -182,7 +198,13 @@ export function mountSearch({
         return;
       }
       setStatus('Consultando a base analítica…');
-      const rows = await query(session.db, term);
+      let rows;
+      try { rows = await query(session.db, term); }
+      catch (error) {
+        sessionPromise = undefined;
+        await discardEngine(session);
+        throw error;
+      }
       if (!stillCurrent()) {
         terminalFeedback = true;
         setStatus(discardedMessage);
@@ -192,6 +214,8 @@ export function mountSearch({
       terminalFeedback = true;
       setStatus('Competência ' + session.dataset.date + ': ' +
         (rows.length === 0 ? 'nenhum resultado encontrado.' :
+          plan.mode === 'name' && rows.length >= 20 ?
+          rows.length + ' resultados exibidos (limite de 20; pode haver mais). Refine a razão social.' :
           rows.length + (rows.length === 1 ? ' resultado encontrado.' : ' resultados encontrados.')));
     } catch (error) {
       terminalFeedback = true;
