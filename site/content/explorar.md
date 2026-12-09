@@ -34,5 +34,5 @@ layout: product
   <p class="eyebrow">PRÓXIMA CAMADA / BRASIL</p>
   <h2 id="regional-titulo">Indicadores regionais precisam de agregados.</h2>
   <p>Mapas por UF, municípios, CNAE e evolução histórica exigem tabelas agregadas, contratos de proveniência e consulta testada. Eles não são deduzidos do tamanho dos arquivos e não serão exibidos com valores fictícios.</p>
-  <p><a href="/ficha/acervo/">Conferir o catálogo completo</a></p>
+  <p><a id="explorar-acervo" href="/ficha/acervo/">Conferir o catálogo completo</a></p>
 </section>
