@@ -45,7 +45,5 @@ def test_invalid_reader_stops_before_production(tmp_path, monkeypatch, authorize
                     authority=Authority(),
                 )
             else:
-                job.produce_and_observe(
-                    args, client=client, checkpoint=checkpoint, consume=forbid
-                )
+                job.produce_and_observe(args, client=client, checkpoint=checkpoint, consume=forbid)
     assert not list(tmp_path.iterdir())
