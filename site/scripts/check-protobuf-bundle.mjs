@@ -178,3 +178,112 @@ await assert.rejects(async ()=>fetchCompanyV11ByCnpj(missing.manifest,'2026-10',
   {fetchImpl:multiFetch}),/Competência 1.1 não publicada/);
 assert.deepEqual(multiCalls,['/ficha/manifest-atomic-v1.1.json']);
 console.log('G617 PB 1.1: duas competências consecutivas, seleção histórica e ausência sem fallback PASS');
+
+// G634: append to site/scripts/check-protobuf-bundle.mjs after G617.
+// The caller supplies the exact bytes exported by monthly_dry_run_shard.py.
+// Never encode Company here, and never replace the default bundled decoder.
+async function checkG634Wire({zip,lookup,members,pins}, {
+  reader, lookupReader, hash, assert, ResponseClass,
+}) {
+  const date = '2026-07';
+  const base = 'https://archive.org/download/ficha-' + date;
+  const archive = base + '/wire-1.1/companies-70.zip';
+  const lookupUrl = base + '/lookups.json';
+  const roots = ['70123456','AA123456'];
+  const orders = ['0001','0002','0003','00A4','E08G'];
+  const dvs = [['24','05','96','08','55'],['57','38','19','30','88']];
+  const paths = ['70/123/456.pb','AA/123/456.pb'];
+  for (const body of [zip,lookup,...paths.map(p=>members[p])]) {
+    assert.ok(body instanceof Uint8Array && body.byteLength > 0, 'G634 export ausente/vazio');
+  }
+  // The producer, not the receiving files, supplies the original pins.
+  function verifyPin(body, pin, algorithm) {
+    assert.equal(body.byteLength,pin.size,'G634 pin size');
+    assert.equal(hash(algorithm,body),pin[algorithm],'G634 pin digest');
+  }
+  verifyPin(zip,pins.zip,'sha1');
+  verifyPin(lookup,pins.lookup,'sha256');
+  for (const path of paths) verifyPin(members[path],pins.members[path],'sha256');
+  const manifest = {current:date,snapshots:[{date,files:{
+    companies:{schema_version:'1.1.0',shard_by:'cnpj_base_prefix_or_base36_mod_100_v1',
+      shards:Array.from({length:100},(_,i)=>{
+        const shard=String(i).padStart(2,'0');
+        // 99 explicit structural placeholders: never served by the transport.
+        return {shard,url:base+'/wire-1.1/companies-'+shard+'.zip',
+          size:i===70?pins.zip.size:1,sha1:i===70?pins.zip.sha1:'0'.repeat(40)};
+      })},
+    lookups:{url:lookupUrl,size:pins.lookup.size,sha256:pins.lookup.sha256},
+  }}]};
+  function transport(path,status=200) {
+    const url=archive+'/'+path;
+    const calls=[];
+    return {url,calls,fetchImpl:async requested=>{
+      calls.push(requested);
+      if(requested===url) return new ResponseClass(status===404?null:members[path],{status});
+      if(requested===lookupUrl) return new ResponseClass(lookup);
+      throw Error('G634 GET inesperado: '+requested);
+    }};
+  }
+  async function read(cnpj,path,status=200) {
+    const t=transport(path,status);
+    const result=await reader(manifest,date,cnpj,{
+      fetchImpl:t.fetchImpl,
+      loadLookups:(m,d,o)=>lookupReader(m,d,{...o,cacheMap:new Map()}),
+    });
+    assert.equal(result.date,date);
+    assert.equal(result.wire,'1.1.0');
+    assert.equal(result.source,t.url);
+    assert.equal(result.cnpj,cnpj);
+    return {result,calls:t.calls,url:t.url};
+  }
+  for(let i=0;i<roots.length;i++) {
+    for(let j=0;j<orders.length;j++) {
+      const cnpj=roots[i]+orders[j]+dvs[i][j];
+      const {result,calls,url}=await read(cnpj,paths[i]);
+      assert.equal(result.state,'found');
+      assert.equal(result.data.cnpj,cnpj);
+      assert.equal(result.data.razao_social,'EMPRESA '+roots[i]);
+      assert.equal(result.data.nome_fantasia,'FANTASIA '+roots[i]+'-'+orders[j]);
+      assert.equal(result.data.uf,'SP');
+      assert.equal(result.data.municipio_nome,'São Paulo');
+      assert.equal(result.data.cnae_principal_descricao,'Comércio varejista de mercadorias em supermercados');
+      assert.equal(result.data.capital_social,10000);
+      assert.equal(result.data.opcao_simples,i===0?true:null);
+      assert.equal(result.data.opcao_mei,null);
+      assert.equal(result.data.data_opcao_simples,'2020-01-01');
+      assert.equal(result.data.data_exclusao_simples,null);
+      assert.equal(result.data.data_opcao_mei,null);
+      assert.deepEqual(calls,[url,lookupUrl]);
+    }
+  }
+  for(const [cnpj,path] of [['70123456000477',paths[0]],['AA123456000408',paths[1]]]) {
+    for(const [status,state] of [[200,'absent-in-snapshot'],[404,'artifact-unavailable']]) {
+      const {result,calls,url}=await read(cnpj,path,status);
+      assert.equal(result.state,state);
+      assert.equal(result.data,null);
+      assert.deepEqual(calls,[url]);
+      if(status===404) assert.equal(result.httpStatus,404);
+    }
+  }
+  return 'G634 wire Python → bundle JS: 10 fichas + 2 ausências + 2 HTTP 404 PASS';
+}
+
+// Existing G616/G617 checks still execute when the fixture is not supplied.
+// The composed CI must require this argument explicitly and verify its log.
+if(process.argv[2]) {
+  const {readFile}=await import('node:fs/promises');
+  const {resolve}=await import('node:path');
+  const dir=process.argv[2];
+  const [zip,lookup,numeric,alpha,pinBytes]=await Promise.all(
+    ['companies-70.zip','lookups.json','70/123/456.pb','AA/123/456.pb','pins.json']
+      .map(path=>readFile(resolve(dir,path))));
+  const {fetchSnapshotLookups}=await import('../dist/ficha/js/atomic-browser.mjs');
+  console.log(await checkG634Wire({
+    zip,lookup,members:{'70/123/456.pb':numeric,'AA/123/456.pb':alpha},
+    pins:JSON.parse(pinBytes.toString('utf8')),
+  },{
+    reader:fetchCompanyV11ByCnpj,lookupReader:fetchSnapshotLookups,
+    hash:(algorithm,bytes)=>createHash(algorithm).update(bytes).digest('hex'),
+    assert,ResponseClass:Response,
+  }));
+}
