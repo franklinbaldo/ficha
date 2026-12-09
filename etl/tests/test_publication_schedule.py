@@ -146,3 +146,37 @@ def test_profile_cli_gap_and_explicit_current(tmp_path: Path) -> None:
         main([*args, "--current", "2026-07", "--opt-in-v11"])
     assert error.value.code == 2
     assert main([*args, "--current", "2026-07"]) == 0
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        '"current":"2026-09",',
+        '"extra":{"x":1,"x":2},',
+        '"extra":NaN,',
+        '"extra":Infinity,',
+        '"extra":-Infinity,',
+        '"extra":1e999,',
+    ],
+)
+def test_v11_manifest_strict_json_shared_by_selector_and_writer(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], prefix: str
+) -> None:
+    from ficha_etl.manifest import update_manifest
+
+    _write_legacy(tmp_path)
+    _write_v11(tmp_path, "2026-08")
+    index = tmp_path / "manifest-atomic-v1.1.json"
+    valid = index.read_text(encoding="utf-8")
+    snapshot = json.loads(valid)["snapshots"][0]
+    invalid = ("{" + prefix + valid[1:]).encode("utf-8")
+    index.write_bytes(invalid)
+    available = tmp_path / "available.txt"
+    available.write_text("2026-08 2026-09", encoding="utf-8")
+    args = ["--manifest-dir", str(tmp_path), "--opt-in-v11", "--available-file", str(available)]
+    with pytest.raises(ValueError):
+        main(args)
+    assert capsys.readouterr().out == ""
+    with pytest.raises(ValueError):
+        update_manifest(index, snapshot, opt_in_v11=True)
+    assert index.read_bytes() == invalid

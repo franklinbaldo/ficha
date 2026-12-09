@@ -31,6 +31,7 @@ import duckdb
 import httpx
 
 from .cnpj import SHARD_BY
+from .manifest_json import loads_strict_manifest
 from .pack import SCHEMA_VERSION as COMPANIES_SCHEMA_VERSION
 from .mirror import (
     companies_shard_url,
@@ -457,7 +458,8 @@ def update_manifest(manifest_path: Path, snapshot_entry: dict, *, opt_in_v11: bo
     month = snapshot_entry["date"]
 
     if manifest_path.exists():
-        manifest: dict = json.loads(manifest_path.read_text(encoding="utf-8"))
+        raw = manifest_path.read_text(encoding="utf-8")
+        manifest: dict = loads_strict_manifest(raw) if opt_in_v11 else json.loads(raw)
         if opt_in_v11:
             if not isinstance(manifest, dict) or not isinstance(manifest.get("snapshots"), list):
                 raise ValueError("invalid opt-in 1.1 manifest")

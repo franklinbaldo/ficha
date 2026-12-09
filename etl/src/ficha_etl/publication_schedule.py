@@ -14,6 +14,7 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 
+from .manifest_json import loads_strict_manifest
 from .sources import is_valid_month
 
 PUBLICATION_BASELINE = "2026-06"
@@ -84,7 +85,8 @@ def _read_watermark(path: Path, *, opt_in_v11: bool) -> str:
 
     if path.is_symlink():
         raise ValueError(f"manifest must not be a symlink: {path}")
-    manifest = json.loads(path.read_text(encoding="utf-8"))
+    raw = path.read_text(encoding="utf-8")
+    manifest = loads_strict_manifest(raw) if opt_in_v11 else json.loads(raw)
     if not isinstance(manifest, dict):
         raise ValueError(f"invalid manifest: {path}")
     current = manifest.get("current")
