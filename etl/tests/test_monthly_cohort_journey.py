@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from ficha_etl import monthly_cohort_job
 from ficha_etl import monthly_sharded as cli
 from ficha_etl.monthly_cohort_job import produce_and_authorize, produce_and_observe
 from ficha_etl.monthly_custody_artifact import require_transported_binding
@@ -28,6 +29,7 @@ from ficha_etl.raw_readback import RawReadbackError
         "job-readback-change",
         "authorize",
         "authorize-v11",
+        "dry-run-v11",
         "authorize-refused",
         "authorize-output-swap",
         "authorize-run-swap",
@@ -36,13 +38,15 @@ from ficha_etl.raw_readback import RawReadbackError
 )
 def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypatch, mode):
     monkeypatch.setenv("FICHA_SOURCE_RUN_ID", "test:run:7")
-    opt_in = mode == "authorize-v11"
+    opt_in = mode in {"authorize-v11", "dry-run-v11"}
     if opt_in:
         monkeypatch.setattr(cli, "COMPANIES_WIRE_VERSION", "1.1.0")
         monkeypatch.setattr(cli, "COMPANIES_SHARD_BY", "cnpj_base_prefix_or_base36_mod_100_v1")
     root = tmp_path / "raw"
     out = tmp_path / "out"
-    descriptor = tmp_path / ("pending.json" if mode.startswith("authorize") else "descriptor.json")
+    descriptor = tmp_path / (
+        "pending.json" if opt_in or mode.startswith("authorize") else "descriptor.json"
+    )
     checkpoint = tmp_path / "checkpoint.sqlite"
     acquired = []
     transformed = []
@@ -72,6 +76,7 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         files = cli.transform.extract_all(
             month, None, kwargs["cache_dir"] / "extract", cohort=cohort
         )
+        assert kwargs["cache_dir"] == root / "scratch"
         assert len(files) == 37
         for file in files:
             assert file.csv_path.read_text() == file.zip_name
@@ -191,6 +196,27 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
     if opt_in:
         produce_argv.append("--opt-in-v11")
     args = cli.build_parser().parse_args(produce_argv)
+    if mode == "dry-run-v11":
+        # A dry-run must not enter the raw consumer, readback or authorization route.
+        monkeypatch.setattr(monthly_cohort_job, "produce_and_observe", forbid)
+        monkeypatch.setattr(monthly_cohort_job, "produce_and_authorize", forbid)
+        monkeypatch.setattr(monthly_cohort_job, "consume_and_observe_descriptor_with_batch", forbid)
+        monkeypatch.setattr(monthly_cohort_job, "persist_observed_binding", forbid)
+
+        assert cli.main(produce_argv) == 0
+        assert acquired == ["2026-07"]
+        assert len(transformed) == 1
+        assert len(transformed[0].pins) == 37
+        assert not mirror and not reads and not confirmations and not admitted
+        assert not checkpoint.exists()
+        assert not (tmp_path / "observation.json").exists()
+        assert not (tmp_path / "authorized.json").exists()
+        payload = json.loads(descriptor.read_bytes())
+        assert payload["source_attestation"]["raw_upload_status"] == "pending"
+        assert payload["source_attestation"]["local_cohort_sha256"] == transformed[0].identity
+        with pytest.raises(ValueError, match="raw source upload did not complete"):
+            cli._require_source_attestation("2026-07", out, payload)
+        return
     if mode.startswith("authorize"):
 
         class Authority:
