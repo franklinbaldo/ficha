@@ -189,7 +189,10 @@ export async function mountArchive(doc,{loadManifest=fetchManifest}={}) {
   try{
     const manifest=await loadManifest();
     const snaps=snapshotsDescending(manifest);
-    populateDateSelect(doc,select,manifest,params().get('competencia') || manifest.current);
+    const requested=params().getAll('competencia');
+    const valid=requested.length===0 || (requested.length===1 &&
+      snaps.some(s=>s.date===requested[0]));
+    populateDateSelect(doc,select,manifest,valid ? requested[0] || manifest.current : manifest.current);
     // Native options show only the date so they stay legible at 200% CSS text
     // in a 320px viewport. The catalogue list separately marks the reference.
     for(const item of select.options) {
@@ -205,8 +208,13 @@ export async function mountArchive(doc,{loadManifest=fetchManifest}={}) {
       if(snap.date===manifest.current) add(doc,row,'small','Referência');
     }
     select.disabled=false;
-    if(filter) filter.disabled=false;
+    const catalogueMessage=snaps.length+' competência'+(snaps.length===1?'':'s')+
+      ' declarada'+(snaps.length===1?'':'s')+' no manifesto publicado.';
     const paint=(updateUrl=true)=>{
+      if(!snaps.some(s=>s.date===select.value)) return;
+      select.setAttribute('aria-invalid','false');
+      select.removeAttribute('aria-describedby');
+      if(filter) filter.disabled=false;
       const {shown,total}=renderArchiveSelection(doc,output,manifest,select.value,filter?.value||'');
       if(count) status(count,shown+' de '+total+' arquivo'+(total===1?'':'s')+' exibido'+(total===1?'':'s'));
       if(clear) clear.disabled=!(filter?.value||'');
@@ -215,6 +223,7 @@ export async function mountArchive(doc,{loadManifest=fetchManifest}={}) {
     select.addEventListener('change',()=>{
       if(filter) filter.value='';
       paint();
+      if(snaps.some(s=>s.date===select.value)) status(state,catalogueMessage);
     });
     filter?.addEventListener('input',()=>paint(false));
     clear?.addEventListener('click',()=>{
@@ -223,9 +232,20 @@ export async function mountArchive(doc,{loadManifest=fetchManifest}={}) {
       paint(false);
       filter.focus();
     });
-    paint();
-    status(state, snaps.length+' competência'+(snaps.length===1?'':'s')+
-      ' declarada'+(snaps.length===1?'':'s')+' no manifesto publicado.');
+    if(valid){
+      paint();
+      status(state,catalogueMessage);
+    }else{
+      // Do not silently substitute a different month or rewrite a shared URL.
+      option(doc,select,'','Selecione uma competência');
+      select.options[select.options.length-1].disabled=true;
+      select.value='';
+      select.setAttribute('aria-invalid','true');
+      select.setAttribute('aria-describedby','acervo-estado');
+      output.replaceChildren();
+      if(count) status(count,'Selecione uma competência para listar os arquivos.');
+      status(state,'Competência solicitada inválida ou ambígua. Selecione uma competência do catálogo.',true);
+    }
   }catch(error){
     select.disabled=true;
     if(filter) filter.disabled=true;
