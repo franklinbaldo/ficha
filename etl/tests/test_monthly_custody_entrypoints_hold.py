@@ -20,8 +20,15 @@ def _identity() -> dict:
     return {"size": 10, "sha1": "1" * 40, "sha256": "2" * 64}
 
 
-@pytest.mark.parametrize("command", ["upload-outputs", "submit-shard", "finalize"])
-@pytest.mark.parametrize("case", ["no-adapter", "wrong-cohort", "wrong-attempt", "pending"])
+@pytest.mark.parametrize(
+    ("command", "case"),
+    [
+        (command, case)
+        for command in ("upload-outputs", "submit-shard", "finalize")
+        for case in ("no-adapter", "wrong-cohort", "wrong-attempt", "pending", "invalid-lookup")
+    ]
+    + [("prepare-shard", "invalid-lookup")],
+)
 def test_monthly_entrypoints_hold_without_independent_authority(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, case: str
 ) -> None:
@@ -100,6 +107,8 @@ def test_monthly_entrypoints_hold_without_independent_authority(
     descriptor["files"]["lookups"]["url"] = (
         f"https://archive.org/download/ficha-{MONTH}/lookups.json"
     )
+    if case == "invalid-lookup":
+        descriptor["files"]["lookups"]["size"] = 1024 * 1024 + 1
     path = tmp_path / "descriptor.json"
     path.write_text(json.dumps(descriptor), encoding="utf-8")
     before = path.read_bytes(), source.read_bytes()
@@ -126,6 +135,15 @@ def test_monthly_entrypoints_hold_without_independent_authority(
     argv = [command, "--opt-in-v11", "--month", MONTH, "--descriptor", str(path)]
     if command == "upload-outputs":
         argv += ["--output-dir", str(output)]
+    elif command == "prepare-shard":
+        argv += [
+            "--prefix",
+            "00",
+            "--output-dir",
+            str(output),
+            "--receipt",
+            str(tmp_path / "prepared.json"),
+        ]
     elif command == "submit-shard":
         argv += [
             "--prefix",
@@ -174,7 +192,17 @@ def test_monthly_entrypoints_hold_without_independent_authority(
     ):
         monkeypatch.setattr(monthly, name, forbidden)
 
-    if case == "wrong-attempt":
+    if case == "invalid-lookup":
+        # Preflight must precede even local packing, source and custody checks.
+        for name in (
+            "materialization_inputs_from_descriptor",
+            "_require_source_attestation",
+            "_require_publication_custody",
+            "ShardPackSession",
+        ):
+            monkeypatch.setattr(monthly, name, forbidden)
+        pattern = "invalid opt-in 1.1 lookup pin"
+    elif case == "wrong-attempt":
         pattern = "matching nonempty run_id"
     elif case == "wrong-cohort":
         pattern = "confirmed 37/37"
@@ -189,3 +217,4 @@ def test_monthly_entrypoints_hold_without_independent_authority(
     assert (path.read_bytes(), source.read_bytes()) == before
     assert manifest.read_bytes() == prior_manifest
     assert not any(p.exists() for p in (summary, entry, verification))
+    assert not (tmp_path / "prepared.json").exists()
