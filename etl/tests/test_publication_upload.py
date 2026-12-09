@@ -135,7 +135,7 @@ def test_local_bytes_must_still_match_descriptor(tmp_path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"x")
         entry["size"] = 1
-        entry["sha1"] = publication._sha1_file(path)
+        entry["sha1"], entry["sha256"] = publication._file_digests(path)
 
     paths = publication.local_output_paths(tmp_path, descriptor)
     assert set(paths) == set(entries)
@@ -204,7 +204,7 @@ def test_uncomparable_descriptor_sizes_fail_closed(raw_size: object, tmp_path: P
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"x")
-        entry["sha1"] = publication._sha1_file(path)
+        entry["sha1"], entry["sha256"] = publication._file_digests(path)
     descriptor["files"]["cnpjs"]["size"] = raw_size
 
     with pytest.raises(ValueError, match="invalid identity"):

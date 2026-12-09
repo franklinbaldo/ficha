@@ -21,6 +21,7 @@ def _fixtures(root: Path):
             "url": "https://example.test/" + name,
             "size": len(data),
             "sha1": hashlib.sha1(data, usedforsecurity=False).hexdigest(),
+            "sha256": hashlib.sha256(data).hexdigest(),
         }
         expected[name] = data
     name = "lookups/cnaes.parquet"
@@ -31,6 +32,7 @@ def _fixtures(root: Path):
         "url": "https://example.test/" + name,
         "size": len(data),
         "sha1": hashlib.sha1(data, usedforsecurity=False).hexdigest(),
+        "sha256": hashlib.sha256(data).hexdigest(),
     }
     expected[name] = data
     return desc, expected
@@ -230,3 +232,40 @@ def test_missing_upload_responses_fail_closed(tmp_path, monkeypatch, response_co
         _run(tmp_path, desc, metadata=lambda: _catalog(desc, missing=missing), head=lambda _: 404)
 
     assert observed == [missing]
+
+
+@pytest.mark.parametrize("pin", [None, "0" * 64, "not-a-digest"])
+@pytest.mark.parametrize("reuse", [False, True])
+def test_wrong_sha256_never_reaches_remote_preflight(tmp_path, monkeypatch, pin, reuse):
+    desc, _ = _fixtures(tmp_path)
+    if pin is None:
+        del desc["files"]["cnpjs"]["sha256"]
+    else:
+        desc["files"]["cnpjs"]["sha256"] = pin
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("invalid local identity reached remote I/O")
+
+    monkeypatch.setattr(p.ia, "upload", forbidden)
+
+    def metadata():
+        forbidden()
+        return _catalog(desc, missing=() if reuse else ("cnpjs.parquet",))
+
+    with pytest.raises(p.OutputPublishError, match="local bytes changed"):
+        _run(tmp_path, desc, metadata=metadata, head=forbidden)
+
+
+def test_snapshot_checks_sha256_independently_of_initial_check(tmp_path, monkeypatch):
+    desc, _ = _fixtures(tmp_path)
+    paths = p.local_output_paths(tmp_path, desc)
+    desc["files"]["cnpjs"]["sha256"] = "0" * 64
+    # Isolate the staged-byte guard even if the initial validation is bypassed.
+    monkeypatch.setattr(p, "local_output_paths", lambda *_args: paths)
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("invalid staged SHA-256 reached upload")
+
+    monkeypatch.setattr(p.ia, "upload", forbidden)
+    with pytest.raises(p.OutputPublishError, match="local bytes changed during upload snapshot"):
+        _run(tmp_path, desc, metadata=lambda: _catalog(desc), head=lambda _: 404)
