@@ -174,6 +174,8 @@ def consume_and_observe_descriptor_with_batch(
     """Return the same readback and its historical per-object evidence."""
     raw = descriptor_path.read_bytes()
     digest = _pending_descriptor_digest(cohort, raw)
+    # Reject an inadmissible reader before any potentially irreversible consumption.
+    raw_readback._check_client(client)
     consume_pinned_cohort(cohort, consume)
     if descriptor_path.read_bytes() != raw:
         raise ValueError("descriptor changed during pinned consumption")
