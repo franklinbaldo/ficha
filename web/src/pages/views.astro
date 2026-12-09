@@ -12,7 +12,7 @@ import { okfConvenienceViews } from '../generated/ficha-okf.views';
     <main>
       <p class="eyebrow">Experimento OKF + DuckDB-WASM</p>
       <h1>Views declaradas</h1>
-      <p class="intro">Queries versionadas no bundle OKF, executadas sobre os Parquets publicados. Os previews têm cinco linhas e são validados contra o Zod gerado do mesmo contrato.</p>
+      <p class="intro">Queries versionadas no bundle OKF, executadas sobre os Parquets publicados. Os previews têm até cinco linhas e são validados contra os schemas públicos v1, sem aceitar colunas extras.</p>
       <p id="status" role="status">Preparando relações…</p>
 
       <section class="views" aria-label="Views disponíveis">
