@@ -118,8 +118,28 @@ export async function checkExploreStates(browser,base,viewport) {
         assert.equal(new URL(page.url()).hash,'#secao');
       }
       assert.deepEqual(hits,['GET'],name);
+      const exploreGets=hits.length;
+      let archiveNavigation;
+      if(positive) {
+        // Follow the actual contextual link by keyboard, not just its href.
+        // July is deliberately not the manifest reference (June).
+        const target=new URL('acervo/?competencia=2026-07',base).href;
+        await Promise.all([page.waitForURL(target),archive.press('Enter')]);
+        await page.waitForFunction(()=>
+          document.querySelectorAll('#acervo-resultado .archive-file').length>0);
+        assert.equal(page.url(),target,name+' archive URL');
+        assert.equal(await page.locator('#acervo-competencia').inputValue(),'2026-07');
+        const rows=page.locator('#acervo-resultado .archive-file');
+        assert.equal(await rows.count(),1,name+' archive must show July only');
+        assert.equal(await rows.locator('summary strong').textContent(),'cnpjs');
+        assert.match(await rows.locator('summary').textContent(),/200 B/);
+        assert.doesNotMatch(await page.locator('#acervo-resultado').textContent(),/socios/);
+        assert.deepEqual(hits,['GET','GET'],name+' one manifest GET per page');
+        archiveNavigation={date:'2026-07',manifestGets:hits.length-exploreGets,keyboard:true};
+      }
       assert.deepEqual(errors,[],name);
-      results.push({case:name,status:'PASS',manifestGets:hits.length});
+      results.push({case:name,status:'PASS',manifestGets:exploreGets,
+        ...(archiveNavigation?{archiveNavigation}:{})});
     } finally {
       release();
       await page.close();
