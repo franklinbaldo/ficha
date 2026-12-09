@@ -10,17 +10,17 @@ export function normalizeStreet(input) {
   return expanded ? `${expanded} ${base.slice(prefix[0].length)}` : base;
 }
 export function planStreet({term, uf, municipality = '', mode = 'typed'}) {
-  if (!['typed','name'].includes(mode)) throw Error('Modo de consulta inválido');
+  if (!['typed','name'].includes(mode)) throw Object.assign(new Error('Modo de consulta inválido'), {field:'modo'});
   const state = uf.trim().toUpperCase();
-  if (!ufs.has(state)) throw Error('Informe uma UF válida');
+  if (!ufs.has(state)) throw Object.assign(new Error('Informe uma UF válida'), {field:'uf'});
   const city = municipality.trim();
-  if (city && !/^\d{4}$/.test(city)) throw Error('Município RFB: quatro dígitos, não código IBGE');
+  if (city && !/^\d{4}$/.test(city)) throw Object.assign(new Error('Município RFB: quatro dígitos, não código IBGE'), {field:'municipio'});
   let value = normalizeStreet(term);
   if (mode === 'name') {
     const prefix = /^([A-Z]+)\.?\s+/.exec(value);
     if (prefix && types.has(prefix[1])) value = value.slice(prefix[0].length);
   }
-  if ((value.match(/[\p{L}\p{N}]/gu) ?? []).length < 3) throw Error('Informe pelo menos três letras ou números do logradouro');
+  if ((value.match(/[\p{L}\p{N}]/gu) ?? []).length < 3) throw Object.assign(new Error('Informe pelo menos três letras ou números do logradouro'), {field:'termo'});
   const conditions = ['uf = ?'];
   const params = [state];
   if (city) { conditions.push('municipio_codigo = ?'); params.push(city); }

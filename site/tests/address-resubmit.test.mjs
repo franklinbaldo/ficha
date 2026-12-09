@@ -18,3 +18,48 @@ test('edição posterior sem envio cancela fila',async()=>{const h=harness(),f=h
 test('envio inválido não dispara motor nem desaparece durante cleanup',async()=>{const h=harness(),f=h.street,p=f.submit();await h.begun.promise;f.edit('municipio','3550308');await f.submit();await finish(h,p);assert.equal(f.get('estado').dataset.kind,'error');assert.equal(h.events.filter(Array.isArray).length,1)});
 test('envio duplicado sem edição não cria consulta',async()=>{const h=harness(),f=h.cep,p=f.submit();await h.begun.promise;await f.submit();await finish(h,p);assert.deepEqual(f.ids(),['record1']);assert.equal(h.events.filter(Array.isArray).length,1)});
 test('alteração silenciosa depois de enfileirar impede consulta obsoleta',async()=>{const h=harness(),f=h.cep,p=f.submit();await h.begun.promise;f.edit('termo','12345678');await f.submit();f.get('termo').value='87654321';await finish(h,p);assert.deepEqual(f.ids(),[]);assert.equal(h.events.filter(Array.isArray).length,1)});
+
+class AccessibleEl extends El {
+ getAttribute(n){return this.attrs[n] ?? null}
+}
+function accessibleHarness(street, failTransport = false) {
+ const prefix=street?'logradouro':'cep', keys=['form','termo','enviar','estado','lista','uf','municipio','modo'];
+ const nodes=Object.fromEntries(keys.map(k=>[prefix+'-'+k,new AccessibleEl()]));
+ const get=k=>nodes[prefix+'-'+k]; get('termo').value=street?'Av. São João':'01234567';
+ get('uf').value='SP';get('municipio').value='0012';get('modo').value='typed';
+ if(!street)get('termo').setAttribute('aria-describedby','cep-ajuda');
+ let fetches=0;
+ const {onSubmit}=(street?mountStreetSearch:mountCepSearch)({
+  documentRef:{getElementById:id=>nodes[id],createElement:()=>new AccessibleEl()},
+  fetchDataset:async()=>{fetches++;if(failTransport)throw Error('CORS');return null}
+ });
+ return {get,submit:()=>onSubmit({preventDefault(){}}),edit:(k,v)=>{get(k).value=v;get(k).events.input()},prefix,fetches:()=>fetches};
+}
+for(const [street,k,bad,good] of [[false,'termo','123','01234567'],[true,'termo','AB','Av. São João'],[true,'uf','XX','SP'],[true,'municipio','123','0012'],[true,'modo','bad','typed']]) {
+ test('erro de endereço identifica campo '+(street?'logradouro':'cep')+'/'+k,async()=>{
+  const h=accessibleHarness(street,true);
+  h.edit(k,bad);await h.submit();
+  assert.equal(h.fetches(),0);
+  assert.equal(h.get(k).attrs['aria-invalid'],'true');
+  assert.equal(h.get(k).attrs['aria-describedby'],street?h.prefix+'-estado':'cep-ajuda cep-estado');
+  for(const other of ['termo','uf','municipio','modo'].filter(x=>x!==k))assert.equal(h.get(other).attrs['aria-invalid'],undefined);
+  h.edit(k,good);
+  assert.equal(h.get(k).attrs['aria-invalid'],undefined);
+  assert.equal(h.get(k).attrs['aria-describedby'],street?undefined:'cep-ajuda');
+  await h.submit();assert.equal(h.fetches(),1);assert.match(h.get('estado').textContent,/CORS/);
+  assert.equal(h.get(k).attrs['aria-invalid'],undefined);
+ });
+}
+test('falha do manifesto não atribui erro a campo de endereço',async()=>{
+ const h=accessibleHarness(true);await h.submit();assert.equal(h.fetches(),1);
+ assert.match(h.get('estado').textContent,/Manifesto ausente/);
+ for(const k of ['termo','uf','municipio','modo'])assert.equal(h.get(k).attrs['aria-invalid'],undefined);
+});
+test('novo envio inválido sem input restaura descrição anterior e troca campo',async()=>{
+ const h=accessibleHarness(true);h.get('uf').value='XX';await h.submit();
+ h.get('uf').value='SP';h.get('municipio').value='123';await h.submit();
+ assert.equal(h.get('uf').attrs['aria-invalid'],undefined);
+ assert.equal(h.get('uf').attrs['aria-describedby'],undefined);
+ assert.equal(h.get('municipio').attrs['aria-invalid'],'true');
+ assert.equal(h.fetches(),0);
+});

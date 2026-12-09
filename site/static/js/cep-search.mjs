@@ -95,7 +95,26 @@ export function mountCepSearch({
   const setStatus = (message, kind = 'info') => {
     status.textContent = message; status.dataset.kind = kind;
   };
+  let invalidField = null, previousDescription = null;
+  const clearInvalid = () => {
+    if (!invalidField) return;
+    invalidField.removeAttribute('aria-invalid');
+    if (previousDescription === null) invalidField.removeAttribute('aria-describedby');
+    else invalidField.setAttribute('aria-describedby', previousDescription);
+    invalidField = null;
+    previousDescription = null;
+  };
+  const reportInvalid = (field, message) => {
+    if (field) {
+      invalidField = field;
+      previousDescription = field.getAttribute?.('aria-describedby') ?? null;
+      field.setAttribute('aria-invalid', 'true');
+      field.setAttribute('aria-describedby', [previousDescription, prefix+'-estado'].filter(Boolean).join(' '));
+    }
+    setStatus(message, 'error');
+  };
   const invalidate = () => {
+    clearInvalid();
     version++;
     queued = null;
     if (active) submit.removeAttribute('aria-disabled');
@@ -112,9 +131,15 @@ export function mountCepSearch({
     const same = job => job && job.request === request && job.initial === initial;
     if (same(active) || same(queued)) return;
     list.replaceChildren();
+    clearInvalid();
     let plan;
-    try { plan = read(); } catch (error) { queued = null; setStatus(error.message, 'error'); return; }
-    if (!plan) { queued = null; setStatus('Informe um CEP de oito dígitos.', 'error'); return; }
+    try { plan = read(); } catch (error) {
+      queued = null;
+      const fields = {termo:input, uf:filters[0], municipio:filters[1], modo:filters[2]};
+      reportInvalid(Object.hasOwn(fields, error.field) ? fields[error.field] : null, error.message);
+      return;
+    }
+    if (!plan) { queued = null; reportInvalid(input, 'Informe um CEP de oito dígitos.'); return; }
     const job = {request, initial, plan};
     if (active) {
       queued = job;
