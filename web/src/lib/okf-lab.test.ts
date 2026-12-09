@@ -45,9 +45,10 @@ describe('OKF lab engine ownership', () => {
     expect(terminate).not.toHaveBeenCalled();
   });
 
-  it.each([0, 1, 2])('terminates once when attachment %i fails', async (index) => {
+  it.each([0, 1, 2] as const)('terminates once when attachment %i fails', async (index) => {
     const cause = new Error('attachment failed');
-    vi.mocked(attachments[index]).mockRejectedValueOnce(cause);
+    const failingAttachment = attachments[index];
+    vi.mocked(failingAttachment).mockRejectedValueOnce(cause);
     await expect(createOkfLab()).rejects.toBe(cause);
     expect(terminate).toHaveBeenCalledTimes(1);
     for (const [i, attach] of attachments.entries()) {
