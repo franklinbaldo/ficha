@@ -571,6 +571,8 @@ def command_submit_shard(args: argparse.Namespace) -> None:
     prefix = PUBLIC_COMPANIES_GEOMETRY.validate_prefix(args.prefix)
     _require_safe_legacy_shard_upload()
     descriptor = _load_descriptor(Path(args.descriptor), month)
+    if getattr(args, "custody_dir", None) is not None:
+        _require_publication_custody(args, month, descriptor)
     pinned = materialization_inputs_from_descriptor(descriptor)
     receipt = _load_receipt(Path(args.receipt), month, prefix)
     shard_path = Path(args.shard_path)
