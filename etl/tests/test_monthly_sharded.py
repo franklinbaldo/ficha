@@ -43,6 +43,7 @@ def _descriptor() -> dict:
         "pessoas": _identity("7", 17),
         "lookups": _identity("8", 18),
     }
+    files["lookups"]["url"] = "https://archive.org/download/ficha-2026-06/lookups.json"
     lookups = {
         "cnaes": _identity("a", 21),
         "motivos": _identity("b", 22),

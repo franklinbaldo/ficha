@@ -39,6 +39,7 @@ from .cnpj import SHARD_BY as COMPANIES_SHARD_BY
 from .pack import SCHEMA_VERSION as COMPANIES_WIRE_VERSION
 from .manifest import (
     CompanyShardIdentity,
+    _require_v11_reader_shape,
     build_production_descriptor,
     finalize_sharded_snapshot_entry,
     update_manifest,
@@ -424,6 +425,8 @@ def command_produce(args: argparse.Namespace) -> None:
     # Bind the parsed-source witness to the descriptor before ANY first PUT.
     # ZIP custody and retry pinning remain separate requirements under #281.
     descriptor = build_production_descriptor(month, output_dir)
+    if getattr(args, "opt_in_v11", False):
+        _require_v11_reader_shape(descriptor)
     _bind_source_receipt(month, output_dir, descriptor)
     write_production_descriptor(descriptor_path, descriptor)
 
@@ -461,6 +464,8 @@ def command_upload_outputs(args: argparse.Namespace) -> None:
     else:
         _require_safe_legacy_shard_upload()
     descriptor = _load_descriptor(Path(args.descriptor), month)
+    if getattr(args, "opt_in_v11", False):
+        _require_v11_reader_shape(descriptor)
     _require_source_attestation(month, Path(args.output_dir), descriptor)
     _require_raw_custody_authorization(month, descriptor)
     plan = submit_outputs_fail_closed(
@@ -499,6 +504,8 @@ def command_prepare_shard(args: argparse.Namespace) -> None:
         _require_opt_in_v11_profile()
     prefix = PUBLIC_COMPANIES_GEOMETRY.validate_prefix(args.prefix)
     descriptor = _load_descriptor(Path(args.descriptor), month)
+    if opt_in_v11:
+        _require_v11_reader_shape(descriptor)
     pinned = materialization_inputs_from_descriptor(descriptor)
     output_dir = Path(args.output_dir)
     receipt = Path(args.receipt)
@@ -550,6 +557,8 @@ def command_submit_shard(args: argparse.Namespace) -> None:
     else:
         _require_safe_legacy_shard_upload()
     descriptor = _load_descriptor(Path(args.descriptor), month)
+    if opt_in_v11:
+        _require_v11_reader_shape(descriptor)
     pinned = materialization_inputs_from_descriptor(descriptor)
     receipt = _load_receipt(Path(args.receipt), month, prefix, opt_in_v11=opt_in_v11)
     if opt_in_v11:
@@ -688,6 +697,8 @@ def command_finalize(args: argparse.Namespace) -> None:
         source_receipt_path,
     )
     descriptor = _load_descriptor(Path(args.descriptor), month)
+    if opt_in_v11:
+        _require_v11_reader_shape(descriptor)
     # Must be a separately transported producer receipt, validated before GET/HEAD
     # and before building a candidate. The 100-shard gate still follows.
     _require_source_attestation(

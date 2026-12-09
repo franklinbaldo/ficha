@@ -9,12 +9,28 @@ from ficha_etl import monthly_sharded as monthly
 from ficha_etl.shard_publish import ShardPublishError
 
 
+def _descriptor() -> dict:
+    return {
+        "date": "2026-06",
+        "files": {
+            "lookups": {
+                "url": "https://archive.org/download/ficha-2026-06/lookups.json",
+                "size": 1024 * 1024,
+                "sha256": "a" * 64,
+            }
+        },
+    }
+
+
 @pytest.mark.parametrize(
     ("flag", "wire", "mapping", "case"),
     [
         (True, "1.1.0", "cnpj_base_prefix_or_base36_mod_100_v1", "authorized"),
         (True, "1.1.0", "cnpj_base_prefix_or_base36_mod_100_v1", "hold"),
         (True, "1.1.0", "cnpj_base_prefix_or_base36_mod_100_v1", "source"),
+        (True, "1.1.0", "cnpj_base_prefix_or_base36_mod_100_v1", "oversized"),
+        (True, "1.1.0", "cnpj_base_prefix_or_base36_mod_100_v1", "wrong-month"),
+        (True, "1.1.0", "cnpj_base_prefix_or_base36_mod_100_v1", "sharded"),
         (True, "1.1.0", "cnpj_base_prefix_2", "wrong-profile"),
         (True, "1.0.0", "cnpj_base_prefix_2", "wrong-profile"),
         (False, "1.1.0", "cnpj_base_prefix_or_base36_mod_100_v1", "wrong-profile"),
@@ -31,7 +47,14 @@ def test_upload_outputs_profile_preserves_custody(
 ) -> None:
     monkeypatch.setattr(monthly, "COMPANIES_WIRE_VERSION", wire)
     monkeypatch.setattr(monthly, "COMPANIES_SHARD_BY", mapping)
-    descriptor = {"date": "2026-06"}
+    descriptor = _descriptor()
+    pin = descriptor["files"]["lookups"]
+    if case == "oversized":
+        pin["size"] += 1
+    elif case == "wrong-month":
+        pin["url"] = "https://archive.org/download/ficha-2026-07/lookups.json"
+    elif case == "sharded":
+        pin["shards"] = []
     descriptor_path = tmp_path / "descriptor.json"
     output_dir = tmp_path / "output"
     seen = []
@@ -85,6 +108,10 @@ def test_upload_outputs_profile_preserves_custody(
         with pytest.raises(ShardPublishError):
             monthly.main(argv)
         assert seen == []
+    elif case in ("oversized", "wrong-month", "sharded"):
+        with pytest.raises(ValueError, match="invalid opt-in 1.1 lookup pin"):
+            monthly.main(argv)
+        assert seen == ["descriptor"]
     elif case == "source":
         with pytest.raises(ValueError, match="source rejected"):
             monthly.main(argv)
@@ -109,6 +136,12 @@ def test_upload_outputs_profile_preserves_custody(
     ("wire", "mapping", "local", "error"),
     [
         ("1.1.0", "cnpj_base_prefix_or_base36_mod_100_v1", True, None),
+        (
+            "1.1.0",
+            "cnpj_base_prefix_or_base36_mod_100_v1",
+            True,
+            "invalid opt-in 1.1 lookup pin",
+        ),
         ("1.1.0", "cnpj_base_prefix_or_base36_mod_100_v1", False, "skip-raw-upload"),
         ("1.0.0", "cnpj_base_prefix_2", True, "requires Protobuf 1.1"),
         ("1.1.0", "cnpj_base_prefix_2", True, "requires Protobuf 1.1"),
@@ -125,7 +158,10 @@ def test_opt_in_produce_is_explicit_and_local_only(
     monkeypatch.setattr(monthly, "COMPANIES_WIRE_VERSION", wire)
     monkeypatch.setattr(monthly, "COMPANIES_SHARD_BY", mapping)
     seen = []
-    descriptor = {"source_attestation": {"raw_upload_status": "pending"}}
+    descriptor = _descriptor()
+    descriptor["source_attestation"] = {"raw_upload_status": "pending"}
+    if error == "invalid opt-in 1.1 lookup pin":
+        descriptor["files"]["lookups"]["size"] += 1
     output_dir = tmp_path / "output"
     descriptor_path = tmp_path / "descriptor.json"
 
@@ -179,7 +215,11 @@ def test_opt_in_produce_is_explicit_and_local_only(
     ]
     if local:
         argv.append("--skip-raw-upload")
-    if error is not None:
+    if error == "invalid opt-in 1.1 lookup pin":
+        with pytest.raises(ValueError, match=error):
+            monthly.main(argv)
+        assert seen == ["receipt", "transform", "gate", "build"]
+    elif error is not None:
         with pytest.raises(ShardPublishError, match=error):
             monthly.main(argv)
         assert seen == []

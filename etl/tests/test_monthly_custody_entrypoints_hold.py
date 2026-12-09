@@ -97,6 +97,9 @@ def test_monthly_entrypoints_hold_without_independent_authority(
             "authority_claim_ref": "synthetic-authority",
         },
     }
+    descriptor["files"]["lookups"]["url"] = (
+        f"https://archive.org/download/ficha-{MONTH}/lookups.json"
+    )
     path = tmp_path / "descriptor.json"
     path.write_text(json.dumps(descriptor), encoding="utf-8")
     before = path.read_bytes(), source.read_bytes()
