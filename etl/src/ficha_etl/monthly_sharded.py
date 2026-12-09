@@ -37,6 +37,7 @@ from .monthly_source_authorization import (
     _require_completed_source_binding,
     _require_source_attestation,
     _source_receipt_path,
+    require_custody_run_id,
 )
 from .cnpj import SHARD_BY as COMPANIES_SHARD_BY
 from .pack import SCHEMA_VERSION as COMPANIES_WIRE_VERSION
@@ -505,15 +506,12 @@ def _require_publication_custody(args: argparse.Namespace, month: str, descripto
         _require_raw_custody_authorization(month, descriptor)
         return
     # The execution identity comes from the caller, never the artifact.
-    if ("GITHUB_RUN_ID" in os.environ) != ("GITHUB_RUN_ATTEMPT" in os.environ):
-        raise ValueError("custody requires complete GitHub run and attempt identity")
-    if "GITHUB_RUN_ID" in os.environ and "FICHA_SOURCE_RUN_ID" in os.environ:
-        raise ValueError("FICHA_SOURCE_RUN_ID cannot override GitHub custody attempt")
+    run_id = require_custody_run_id()
     require_transported_binding(
         Path(directory),
         descriptor,
         month=month,
-        run_id=_expected_source_run_id(),
+        run_id=run_id,
         authority=getattr(args, "custody_authority", None),
     )
 

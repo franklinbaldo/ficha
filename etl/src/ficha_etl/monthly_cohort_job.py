@@ -17,9 +17,10 @@ import httpx
 from . import monthly_sharded
 from .monthly_custody_artifact import persist_observed_binding
 from .monthly_observed_binding import ObservedCustodyAuthority
+from .monthly_source_authorization import require_custody_run_id
 from .raw_cohort import RawPin
 from .raw_cohort_readback import ReadbackObservation, consume_and_observe_descriptor_with_batch
-from .raw_readback import RawBatchObservation
+from .raw_readback import RawBatchObservation, _check_client
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,9 @@ def produce_and_observe(
     if not args.skip_raw_upload or not getattr(args, "raw_cohort_dir", None):
         raise ValueError("cohort job requires raw_cohort_dir and skip_raw_upload")
     descriptor = Path(args.descriptor)
+    # Reuse readback admission before staging or transforming the 37 ZIPs.
+    # The later checks remain necessary because the client is mutable.
+    _check_client(client)
     cohort = monthly_sharded.command_produce(args)
     if cohort is None:
         raise ValueError("cohort job did not return the acquired pins")
@@ -85,6 +89,7 @@ def produce_and_authorize(
     for name in ("pending.json", "observation.json", "authorized.json"):
         if (directory / name).exists():
             raise FileExistsError(f"custody artifact already exists: {name}")
+    require_custody_run_id()
     production = produce_and_observe(args, client=client, checkpoint=checkpoint, consume=consume)
     claims = resolve_claims(production)
     return persist_observed_binding(
