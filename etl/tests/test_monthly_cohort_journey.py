@@ -159,7 +159,14 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
             },
             "lookups": {
                 name: {"sha256": "1" * 64, "sha1": "2" * 40, "size": 1}
-                for name in ("cnaes", "motivos", "municipios", "naturezas", "paises", "qualificacoes")
+                for name in (
+                    "cnaes",
+                    "motivos",
+                    "municipios",
+                    "naturezas",
+                    "paises",
+                    "qualificacoes",
+                )
             },
         }
         if opt_in:
@@ -324,7 +331,9 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
                             assert len(shards) == 1
                         m.setenv("GITHUB_RUN_ID", "100")
                         m.setenv("GITHUB_RUN_ATTEMPT", "1")
-                        with pytest.raises(ValueError, match="different execution attempt|override"):
+                        with pytest.raises(
+                            ValueError, match="different execution attempt|override"
+                        ):
                             cli.main(argv, custody_authority=authority)
                         assert len(submitted) == 1
         assert acquired == ["2026-07"]
