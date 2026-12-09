@@ -248,13 +248,13 @@ def test_transparent_unzip_retries_503_without_waiting_for_pending_tasks():
     assert all(url.endswith("/ficha-2026-05/companies-07.zip/_meta.json") for url in client.urls)
 
 
-@pytest.mark.parametrize("version", [2, 3])
+@pytest.mark.parametrize("version", [2, 3, 4])
 def test_same_wire_and_inputs_require_current_producer_version(version):
     from dataclasses import replace
 
     expected = _spec()
-    if expected.packer_format_version != 3:
-        pytest.fail("producer version must be 3")
+    if expected.packer_format_version != 4:
+        pytest.fail("producer version must be 4")
     observed = replace(expected, packer_format_version=version)
     verdict = classify_remote_shard(
         "07",
@@ -267,6 +267,6 @@ def test_same_wire_and_inputs_require_current_producer_version(version):
             },
         },
     )
-    wanted = ShardReuseState.REUSABLE if version == 3 else ShardReuseState.MISMATCH
-    if verdict.state is not wanted or verdict.may_skip != (version == 3):
+    wanted = ShardReuseState.REUSABLE if version == 4 else ShardReuseState.MISMATCH
+    if verdict.state is not wanted or verdict.may_skip != (version == 4):
         pytest.fail(f"producer {version}: unexpected reuse verdict {verdict.state}")

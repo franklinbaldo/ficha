@@ -276,7 +276,8 @@ def test_verify_all_shards_reports_incomplete_catalog_without_downloading():
         )
 
 
-def test_old_producer_receipt_refused_before_file_or_remote(tmp_path, monkeypatch):
+@pytest.mark.parametrize("old_version", [2, 3])
+def test_old_producer_receipt_refused_before_file_or_remote(tmp_path, monkeypatch, old_version):
     from dataclasses import replace
 
     from ficha_etl.shard_transfer import PreparedShard, submit_prepared_shard
@@ -284,7 +285,7 @@ def test_old_producer_receipt_refused_before_file_or_remote(tmp_path, monkeypatc
     session = _Session()
     pinned = pin_materialization_inputs(_Remote().metadata)
     current = _spec(session, pinned)
-    old = replace(current, packer_format_version=2)
+    old = replace(current, packer_format_version=old_version)
     prepared = PreparedShard(
         prefix="07",
         name="companies-07.zip",
