@@ -77,16 +77,19 @@ class RawCohort:
                 cohort._verify(handle, pin)
         return cohort
 
-    @property
-    def identity(self) -> str:
-        """Internal digest candidate; not a public receipt schema."""
-        payload = {
+    def identity_payload(self) -> dict:
+        """Return the local digest preimage without reopening any ZIP."""
+        return {
             "month": self.month,
             "run_id": self.run_id,
             "pins": [[p.name, p.size, p.sha256] for p in self.pins],
         }
+
+    @property
+    def identity(self) -> str:
+        """Internal digest candidate; not a public receipt schema."""
         return hashlib.sha256(
-            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+            json.dumps(self.identity_payload(), sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
 
     @staticmethod

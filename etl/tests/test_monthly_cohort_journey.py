@@ -231,6 +231,14 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         payload = json.loads(descriptor.read_bytes())
         assert payload["source_attestation"]["raw_upload_status"] == "pending"
         assert payload["source_attestation"]["local_cohort_sha256"] == transformed[0].identity
+        inventory = payload["source_attestation"]["local_cohort"]
+        assert inventory == {
+            "month": "2026-07",
+            "run_id": "test:run:7",
+            "pins": [[p.name, p.size, p.sha256] for p in transformed[0].pins],
+        }
+        canonical = json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()
+        assert hashlib.sha256(canonical).hexdigest() == transformed[0].identity
         expected_counts = {key: 10 for key in cli._STANDARD_FILE_NAMES if key != "lookups"}
         assert payload["row_counts"] == expected_counts
         entries = {}

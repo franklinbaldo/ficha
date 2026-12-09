@@ -475,6 +475,8 @@ def command_produce(
     if cohort is not None:
         # A local observation only; raw upload stays pending.
         descriptor["source_attestation"]["local_cohort_sha256"] = cohort.identity
+        # Keep the preimage in the same local artifact, not a custody claim.
+        descriptor["source_attestation"]["local_cohort"] = cohort.identity_payload()
     write_production_descriptor(descriptor_path, descriptor)
 
     if not args.skip_raw_upload:
