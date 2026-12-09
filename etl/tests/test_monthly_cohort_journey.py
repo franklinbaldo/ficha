@@ -157,7 +157,14 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
             },
             "lookups": {
                 name: {"sha256": "1" * 64, "sha1": "2" * 40, "size": 1}
-                for name in ("cnaes", "motivos", "municipios", "naturezas", "paises", "qualificacoes")
+                for name in (
+                    "cnaes",
+                    "motivos",
+                    "municipios",
+                    "naturezas",
+                    "paises",
+                    "qualificacoes",
+                )
             },
         },
     )
@@ -267,9 +274,8 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
                         assert len(submitted) == 1
                         m.setenv("GITHUB_RUN_ID", "100")
                         m.setenv("GITHUB_RUN_ATTEMPT", "1")
-                        with pytest.raises(
-                            ValueError, match="different execution attempt|override"
-                        ):
+                        identity_error = "different execution attempt|override"
+                        with pytest.raises(ValueError, match=identity_error):
                             cli.main(argv, custody_authority=authority)
                         assert len(submitted) == 1
         assert acquired == ["2026-07"]
@@ -278,9 +284,8 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         assert reads == sorted(mirror)
         assert checkpoint.exists()
         assert hashlib.sha256(descriptor.read_bytes()).hexdigest() == admitted["pending_sha256"]
-        assert json.loads(descriptor.read_bytes())["source_attestation"][
-            "raw_upload_status"
-        ] == "pending"
+        pending_attestation = json.loads(descriptor.read_bytes())["source_attestation"]
+        assert pending_attestation["raw_upload_status"] == "pending"
         expected_confirmations = {"authorize-refused": 1, "authorize": 3}
         assert len(confirmations) == expected_confirmations.get(mode, 2)
         return
@@ -303,17 +308,15 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
                 assert not result.batch.publication_authorized
                 assert not result.batch.future_writes_fenced
                 assert result.observation.cohort_sha256 == transformed[0].identity
-                assert result.observation.descriptor_sha256 == hashlib.sha256(
-                    result.pending_descriptor
-                ).hexdigest()
+                pending_hash = hashlib.sha256(result.pending_descriptor).hexdigest()
+                assert result.observation.descriptor_sha256 == pending_hash
         assert acquired == ["2026-07"]
         assert len(transformed) == 1
         assert len(mirror) == 37
         assert reads == sorted(mirror)
         assert checkpoint.exists()
-        assert json.loads(descriptor.read_bytes())["source_attestation"][
-            "raw_upload_status"
-        ] == "pending"
+        pending_attestation = json.loads(descriptor.read_bytes())["source_attestation"]
+        assert pending_attestation["raw_upload_status"] == "pending"
         return
     cohort = cli.command_produce(args)
     assert cohort is not None and cohort is transformed[0]
