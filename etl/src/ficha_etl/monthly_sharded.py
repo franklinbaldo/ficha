@@ -25,14 +25,18 @@ from typing import BinaryIO
 
 import internetarchive as ia
 
-from . import transform, upload
+from . import raw_preflight, transform, upload, upstream
+from .monthly_custody_artifact import require_transported_binding
+from .monthly_observed_binding import ObservedCustodyAuthority
 from .monthly_raw_custody_authorization import _require_raw_custody_authorization
 from .monthly_source_bag_gate import _write_receipt
 from .monthly_source_authorization import (
     _SOURCE_SCHEMA,
     _bind_source_receipt,
+    _expected_source_run_id,
     _require_source_attestation,
     _source_receipt_path,
+    require_custody_run_id,
 )
 from .cnpj import SHARD_BY as COMPANIES_SHARD_BY
 from .pack import SCHEMA_VERSION as COMPANIES_WIRE_VERSION
@@ -45,6 +49,7 @@ from .manifest import (
 )
 from .monthly_estabelecimento_gate import run_monthly_gate
 from .publication_upload import submit_outputs_fail_closed
+from .raw_cohort import RawCohort
 from .remote_reuse import fetch_item_metadata
 from .shard_publish import ShardPublishError
 from .shard_remote import (
@@ -60,7 +65,7 @@ from .shard_transfer import (
     verify_all_shards,
 )
 from .sharded_pack import ShardPackSession
-from .sources import is_valid_month
+from .sources import canonical_inventory, is_valid_month
 
 _STANDARD_FILE_NAMES = {
     "cnpjs": "cnpjs.parquet",
@@ -357,7 +362,10 @@ def _load_receipt(path: Path, month: str, prefix: str) -> dict:
     return payload
 
 
-def command_produce(args: argparse.Namespace) -> None:
+def command_produce(
+    args: argparse.Namespace, *, cohort: RawCohort | None = None
+) -> RawCohort | None:
+    """Produce locally and return the same pins for a subsequent in-process consumer."""
     month = _require_month(args.month)
     # Reject an incompatible wire contract before the first remote write.
     # The strict local transform must also finish before any raw ZIP PUT.
@@ -366,6 +374,17 @@ def command_produce(args: argparse.Namespace) -> None:
     output_dir = Path(args.output_dir)
     cache_dir = Path(args.cache_dir)
     descriptor_path = Path(args.descriptor)
+    cohort_dir = getattr(args, "raw_cohort_dir", None)
+    root = Path(cohort_dir).resolve() if cohort_dir is not None else None
+    if root is not None:
+        out = output_dir.resolve()
+        if (
+            out.is_relative_to(root)
+            or root.is_relative_to(out)
+            or descriptor_path.resolve().is_relative_to(root)
+            or _source_receipt_path(output_dir).resolve().is_relative_to(root)
+        ):
+            raise ValueError("raw cohort directory must be separate from outputs and evidence")
 
     # Even fetch/extract errors must invalidate a previous successful receipt.
     _write_receipt(
@@ -380,6 +399,27 @@ def command_produce(args: argparse.Namespace) -> None:
         },
     )
 
+    if root is not None:
+        if cohort is not None or not args.skip_raw_upload:
+            raise ValueError("raw cohort directory requires skip_raw_upload and no prepared cohort")
+        run_id = _expected_source_run_id()
+        if run_id is None or not run_id.strip():
+            raise ValueError("raw cohort directory requires explicit execution identity")
+        # The failed receipt above must precede token discovery and all staging.
+        # A new directory isolates both the ZIPs and the transform scratch.
+        root.mkdir(mode=0o700)
+        cache_dir = root / "scratch"
+        cache_dir.mkdir()
+        token = upstream.discover_token()
+        staged = raw_preflight.stage_all(list(canonical_inventory()), month, token, root)
+        cohort = RawCohort.from_staged(month, run_id, root, staged)
+
+    if cohort is not None:
+        if not args.skip_raw_upload:
+            raise ValueError("prepared cohort requires skip_raw_upload until transport is wired")
+        if cohort.month != month or cohort.run_id != _expected_source_run_id():
+            raise ValueError("prepared cohort requires matching month and execution attempt")
+
     transform.transform_snapshot(
         month,
         cache_dir=cache_dir,
@@ -388,6 +428,7 @@ def command_produce(args: argparse.Namespace) -> None:
         verify=not args.no_verify,
         verify_sample_size=args.verify_sample_size,
         reject_empty_estabelecimentos=True,
+        **({"cohort": cohort} if cohort is not None else {}),
     )
 
     # Fail closed on duplicate keys and invalid CNPJ check digits before
@@ -403,6 +444,9 @@ def command_produce(args: argparse.Namespace) -> None:
     # ZIP custody and retry pinning remain separate requirements under #281.
     descriptor = build_production_descriptor(month, output_dir)
     _bind_source_receipt(month, output_dir, descriptor)
+    if cohort is not None:
+        # A local observation only; raw upload stays pending.
+        descriptor["source_attestation"]["local_cohort_sha256"] = cohort.identity
     write_production_descriptor(descriptor_path, descriptor)
 
     if not args.skip_raw_upload:
@@ -428,6 +472,23 @@ def command_produce(args: argparse.Namespace) -> None:
     # --skip-raw-upload deliberately leaves the descriptor pending. A future
     # publication requires a separately verified raw completion contract.
     print(f"production descriptor written before output upload: {descriptor_path}")
+    return cohort
+
+
+def _require_publication_custody(args: argparse.Namespace, month: str, descriptor: dict) -> None:
+    directory = getattr(args, "custody_dir", None)
+    if directory is None:
+        _require_raw_custody_authorization(month, descriptor)
+        return
+    # The execution identity comes from the caller, never the artifact.
+    run_id = require_custody_run_id()
+    require_transported_binding(
+        Path(directory),
+        descriptor,
+        month=month,
+        run_id=run_id,
+        authority=getattr(args, "custody_authority", None),
+    )
 
 
 def command_upload_outputs(args: argparse.Namespace) -> None:
@@ -436,7 +497,7 @@ def command_upload_outputs(args: argparse.Namespace) -> None:
     _require_safe_legacy_shard_upload()
     descriptor = _load_descriptor(Path(args.descriptor), month)
     _require_source_attestation(month, Path(args.output_dir), descriptor)
-    _require_raw_custody_authorization(month, descriptor)
+    _require_publication_custody(args, month, descriptor)
     plan = submit_outputs_fail_closed(
         month,
         Path(args.output_dir),
@@ -508,6 +569,8 @@ def command_submit_shard(args: argparse.Namespace) -> None:
     prefix = PUBLIC_COMPANIES_GEOMETRY.validate_prefix(args.prefix)
     _require_safe_legacy_shard_upload()
     descriptor = _load_descriptor(Path(args.descriptor), month)
+    if getattr(args, "custody_dir", None) is not None:
+        _require_publication_custody(args, month, descriptor)
     pinned = materialization_inputs_from_descriptor(descriptor)
     receipt = _load_receipt(Path(args.receipt), month, prefix)
     shard_path = Path(args.shard_path)
@@ -639,7 +702,7 @@ def command_finalize(args: argparse.Namespace) -> None:
         receipt_path=source_receipt_path,
         require_run_id=True,
     )
-    _require_raw_custody_authorization(month, descriptor)
+    _require_publication_custody(args, month, descriptor)
     pinned = materialization_inputs_from_descriptor(descriptor)
     receipts = _load_all_receipts(Path(args.receipts_dir), month)
 
@@ -710,7 +773,7 @@ def command_finalize(args: argparse.Namespace) -> None:
         receipt_path=source_receipt_path,
         require_run_id=True,
     )
-    _require_raw_custody_authorization(month, descriptor)
+    _require_publication_custody(args, month, descriptor)
     entry = finalize_sharded_snapshot_entry(descriptor, identities)
     snapshot_entry_path = Path(args.snapshot_entry)
     verification_path = Path(args.verification)
@@ -758,9 +821,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-verify", action="store_true")
     p.add_argument("--verify-sample-size", type=int, default=1000)
     p.add_argument("--skip-raw-upload", action="store_true")
+    p.add_argument(
+        "--raw-cohort-dir",
+        help="new attempt directory, separate from outputs and evidence (local only)",
+    )
     p.set_defaults(func=command_produce)
 
     p = sub.add_parser("upload-outputs")
+    p.add_argument("--custody-dir", help="directory of transported pending and observation")
     p.add_argument("--month", required=True)
     p.add_argument("--output-dir", required=True)
     p.add_argument("--descriptor", required=True)
@@ -782,6 +850,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=command_prepare_shard)
 
     p = sub.add_parser("submit-shard")
+    p.add_argument("--custody-dir", help="directory of transported pending and observation")
     p.add_argument("--month", required=True)
     p.add_argument("--prefix", required=True)
     p.add_argument("--descriptor", required=True)
@@ -791,6 +860,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=command_submit_shard)
 
     p = sub.add_parser("finalize")
+    p.add_argument("--custody-dir", help="directory of transported pending and observation")
     p.add_argument("--month", required=True)
     p.add_argument("--source-receipt", required=True)
     p.add_argument("--descriptor", required=True)
@@ -804,8 +874,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None, *, custody_authority: ObservedCustodyAuthority | None = None
+) -> int:
     args = build_parser().parse_args(argv)
+    args.custody_authority = custody_authority
     args.func(args)
     return 0
 
