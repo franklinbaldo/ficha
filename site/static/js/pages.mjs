@@ -2,7 +2,9 @@ import { archiveView, archivalFileEntries, catalogueTotals, competenceLabel,
   countKinds, fetchManifest, formatBytes, rowCountSeries, safeExternalURL,
   snapshotsDescending } from './catalog.mjs';
 import { canonicalCnpj, displayValue, RECORD_FIELDS } from './record.mjs';
-import { fetchCompanyByCnpj } from './atomic-browser.mjs';
+import { fetchCompanyByCnpj, fetchCompanyV11ByCnpj } from './atomic-browser.mjs';
+import {fetchAtomicV11Index} from './atomic-v11-index.mjs';
+import {companyIndex,loadCompanySelection,requireCompanyIndexResult,companyIndexNavigation} from './company-index-selection.mjs';
 import { CnpjInputError } from './atomic-record.mjs';
 import {BASE,byId,create,add,anchor,option,status,setParams,params,watchSelection,populateDateSelect,renderWireProvenance} from './page-helpers.mjs';
 import {mountHistory} from './history.mjs';
@@ -41,7 +43,21 @@ function requireCompanyObservation(result) {
   return result;
 }
 
-export function renderCompanyRecord(doc, parent, result) {
+export function paintCompanyIndex(doc,index){
+ const legacy=doc.getElementById('empresa-indice-legacy'), v11=doc.getElementById('empresa-indice-v11'), status=doc.getElementById('empresa-indice-ativo'), input=doc.getElementById('empresa-cnpj');
+ for(const a of [legacy,v11]) a?.removeAttribute('aria-current');
+ if(index!=='1.0'&&index!=='1.1'){
+   if(status) status.textContent='Nenhum índice selecionado. Escolha um dos dois links acima.';
+   return;
+ }
+ const experimental=index==='1.1';
+ (experimental?v11:legacy)?.setAttribute('aria-current','page');
+ if(status) status.textContent=experimental?'Índice selecionado: experimental Protobuf 1.1.':'Índice selecionado: catálogo principal Protobuf 1.0.';
+ if(input) input.setAttribute('placeholder',experimental?'CNPJ numérico ou alfanumérico':'00.000.000/0001-00');
+}
+
+
+export function renderCompanyRecord(doc, parent, result, index = '1.0') {
   requireCompanyObservation(result);
   parent.replaceChildren();
   if (result.state === 'artifact-unavailable') {
@@ -64,29 +80,37 @@ export function renderCompanyRecord(doc, parent, result) {
   add(doc,parent,'h2',displayValue(result.data.razao_social),'record-heading');
   const header = add(doc,parent,'div','','record-actions');
   add(doc,header,'span','CNPJ ' + result.cnpj,'mono');
-  anchor(doc,header,'Comparar competências',BASE+'historia/?cnpj='+encodeURIComponent(result.cnpj));
+  if (index === '1.0') anchor(doc,header,'Comparar competências',BASE+'historia/?cnpj='+encodeURIComponent(result.cnpj));
+  else add(doc,header,'span','Comparação de competências ainda indisponível no índice 1.1.');
   renderFieldList(doc,parent,result.data);
   if (result.partial) {
-    add(doc,parent,'p','Porte empresarial: Não determinado. O código Protobuf legado não permite afirmar o porte RFB. Simples/MEI não informados também permanecem indeterminados.','fineprint');
+    add(doc,parent,'p','Porte empresarial: Não determinado. '+(index === '1.0' ? 'O código Protobuf legado não permite afirmar o porte RFB.' : 'A versão de leitura não atesta a semântica do produtor.')+' Simples/MEI não informados também permanecem indeterminados.','fineprint');
   }
   renderWireProvenance(doc,parent,result);
   showProvenance(doc,parent,result.date,result.archiveUrl || result.source);
 }
 
-export async function mountCompany(doc, {loadManifest = fetchManifest, lookup = fetchCompanyByCnpj} = {}) {
+export async function mountCompany(doc, {loadManifest = fetchManifest, lookup = fetchCompanyByCnpj, loadV11 = fetchAtomicV11Index, lookupV11 = fetchCompanyV11ByCnpj} = {}) {
   const input = byId(doc,'empresa-cnpj'), select = byId(doc,'empresa-competencia');
   const form = byId(doc,'empresa-form'), state = byId(doc,'empresa-estado');
   const output = byId(doc,'empresa-resultado'), submit = byId(doc,'empresa-enviar');
   if (![input,select,form,state,output,submit].every(Boolean)) return;
-  let manifest, dates;
+  input.disabled = select.disabled = submit.disabled = true;
+  let manifest, dates, index;
   const invalidDateMessage = 'Competência solicitada inválida ou ambígua. Selecione uma competência do catálogo.';
   try {
-    manifest = await loadManifest();
-    dates = new Set(snapshotsDescending(manifest).map(s => s.date));
-    const requested = params().getAll('competencia');
-    const valid = requested.length === 0 ||
-      (requested.length === 1 && dates.has(requested[0]));
-    populateDateSelect(doc,select,manifest,valid ? requested[0] ?? manifest.current : manifest.current);
+    index = companyIndex(params());
+    paintCompanyIndex(doc,index);
+    const nav = companyIndexNavigation(index);
+    input.setAttribute('inputmode',nav.inputMode);
+    const label = byId(doc,'empresa-cnpj-label'), notice = byId(doc,'empresa-index-notice');
+    if (label) label.textContent = nav.inputLabel;
+    if (notice) notice.textContent = nav.notice;
+    const chosen = await loadCompanySelection(params(),{loadLegacy:loadManifest,loadV11});
+    manifest = chosen.manifest;
+    dates = new Set(chosen.dates);
+    const valid = chosen.valid;
+    populateDateSelect(doc,select,manifest,valid ? chosen.date : manifest.current);
     if (!valid) {
       option(doc,select,'','Selecione uma competência');
       select.options[select.options.length-1].disabled = true;
@@ -94,6 +118,7 @@ export async function mountCompany(doc, {loadManifest = fetchManifest, lookup = 
     }
     status(state,valid ? 'Selecione uma competência e informe um CNPJ completo.' : invalidDateMessage,!valid);
   } catch (error) {
+    if (index === undefined) paintCompanyIndex(doc,null);
     status(state,'Não foi possível carregar o catálogo: '+error.message,true);
     submit.disabled = true;
     return;
@@ -125,14 +150,15 @@ export async function mountCompany(doc, {loadManifest = fetchManifest, lookup = 
     output.replaceChildren();
     status(state,'Consultando o registro na competência '+date+'…');
     try {
-      const result = await lookup(manifest,date,cnpj);
+      const result = await (index === '1.1' ? lookupV11 : lookup)(manifest,date,cnpj);
       // A delayed archival response must not be presented as the new selection.
       if (!stillCurrent()) { status(state,discarded); return; }
       if (!result || result.cnpj !== cnpj || result.date !== date) {
         throw new Error('Identidade ou competência divergente na resposta; consulta inconclusiva');
       }
+      requireCompanyIndexResult(index,result);
       setParams({cnpj,competencia:date});
-      renderCompanyRecord(doc,output,result);
+      renderCompanyRecord(doc,output,result,index);
       if (result.state === 'artifact-unavailable') {
         status(state,'Consulta inconclusiva: arquivo indisponível nesta competência (HTTP 404).',true);
       } else if (result.state === 'absent-in-snapshot') {
@@ -152,13 +178,20 @@ export async function mountCompany(doc, {loadManifest = fetchManifest, lookup = 
         setParams({cnpj,competencia:date});
         status(state,'Consulta indisponível: '+error.message,true);
         add(doc,output,'p','Não foi possível concluir a leitura remota. Isso não demonstra ausência de CNPJ no acervo.');
-        anchor(doc,output,'Consultar o catálogo de arquivos',BASE+'acervo/?competencia='+date);
+        if (index === '1.1') anchor(doc,output,'Consultar o índice experimental',BASE+'manifest-atomic-v1.1.json');
+        else anchor(doc,output,'Consultar o catálogo de arquivos',BASE+'acervo/?competencia='+date);
       }
     } finally { busy = false; selection.finish(); submit.removeAttribute('aria-disabled'); }
   }
   form.addEventListener('submit',lookupSubmit);
-  const initial = params().get('cnpj');
-  if (initial) { input.value = initial; await lookupSubmit(); }
+  input.disabled = select.disabled = submit.disabled = false;
+  const initial = params().getAll('cnpj');
+  if (initial.length > 1) {
+    input.value = '';
+    status(state,'CNPJ solicitado ambíguo. Informe um único CNPJ e pesquise novamente.',true);
+    return;
+  }
+  if (initial[0]) { input.value = initial[0]; await lookupSubmit(); }
 }
 
 export function renderArchiveSelection(doc, parent, manifest, date, filter='') {

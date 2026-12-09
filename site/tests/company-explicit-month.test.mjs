@@ -33,7 +33,7 @@ async function withUrl(query,fn){
 function setup(){
   const {nodes,doc}=fixture(),calls=[];
   const mount=()=>mountCompany(doc,{loadManifest:async()=>manifest,lookup:async(_m,date,id)=>{
-    calls.push([date,id]);return {date,cnpj:id,state:'found',data:{cnpj:id,razao_social:'Empresa teste'}};
+    calls.push([date,id]);return {date,cnpj:id,state:'found',decoderProfile:'1.0.0',declaredWire:null,wireProvenance:'legacy-assumed',data:{cnpj:id,razao_social:'Empresa teste'}};
   }});
   const submit=()=>nodes['empresa-form'].listeners.get('submit')({preventDefault(){}});
   return {nodes,calls,mount,submit};
@@ -77,5 +77,68 @@ test('Ficha conserva consulta automática para competência ausente ou explícit
       assert.equal(nodes['empresa-competencia'].value,date);
       assert.match(nodes['empresa-estado'].textContent,/Consulta concluída/);
     });
+  }
+});
+
+test('Ficha não consulta CNPJ ambíguo em deep link de nenhum dos índices',async()=>{
+  for(const index of ['1.0','1.1']){
+    for(const duplicate of ['&cnpj=00000000000191','&%63npj='+cnpj,'&cnpj=']){
+      await withUrl('&indice='+index+'&competencia=2026-06'+duplicate,async()=>{
+        const {nodes,doc}=fixture(),calls=[];
+        const read=async(_m,date,id)=>{
+          calls.push([date,id,index]);
+          return {date,cnpj:id,state:'found',decoderProfile:index+'.0',
+            declaredWire:index+'.0',wireProvenance:'declared',data:{cnpj:id,razao_social:'Empresa teste'}};
+        };
+        const original=globalThis.location.href;
+        await mountCompany(doc,{loadManifest:async()=>manifest,loadV11:async()=>manifest,
+          lookup:index==='1.0'?read:()=>assert.fail('fallback legado'),
+          lookupV11:index==='1.1'?read:()=>assert.fail('fallback experimental')});
+        assert.deepEqual(calls,[]);
+        assert.equal(nodes['empresa-cnpj'].value,'');
+        assert.match(nodes['empresa-estado'].textContent,/CNPJ solicitado ambíguo/);
+        assert.equal(nodes['empresa-estado'].dataset.kind,'error');
+        assert.equal(globalThis.location.href,original);
+        nodes['empresa-cnpj'].value=cnpj;
+        nodes['empresa-cnpj'].listeners.get('input')();
+        await nodes['empresa-form'].listeners.get('submit')({preventDefault(){}});
+        assert.deepEqual(calls,[['2026-06',cnpj,index]]);
+        assert.deepEqual(globalThis.location.searchParams.getAll('cnpj'),[cnpj]);
+        assert.equal(globalThis.location.searchParams.get('indice'),index);
+        assert.equal(globalThis.location.searchParams.get('origem'),'teste');
+        assert.equal(globalThis.location.hash,'#secao');
+      });
+    }
+  }
+});
+
+test('Ficha mantém controles inertes até carregar o índice selecionado',async()=>{
+  for(const index of ['1.0','1.1']){
+    for(const fail of [false,true]){
+      await withUrl('&indice='+index,async()=>{
+        const {nodes,doc}=fixture(),calls=[];
+        let resolve,reject;
+        const pending=new Promise((yes,no)=>{resolve=yes;reject=no;});
+        const controls=['cnpj','competencia','enviar'].map(key=>nodes['empresa-'+key]);
+        const read=async(_m,date,id)=>{
+          calls.push([date,id]);
+          return {date,cnpj:id,state:'found',decoderProfile:index+'.0',
+            declaredWire:index+'.0',wireProvenance:'declared',data:{cnpj:id,razao_social:'Empresa teste'}};
+        };
+        const load=()=>pending;
+        const wrong=()=>assert.fail('fallback para outro índice');
+        const mounting=mountCompany(doc,{loadManifest:index==='1.0'?load:wrong,
+          loadV11:index==='1.1'?load:wrong,lookup:index==='1.0'?read:wrong,
+          lookupV11:index==='1.1'?read:wrong});
+        assert.ok(controls.every(node=>node.disabled===true));
+        assert.equal(nodes['empresa-form'].listeners.has('submit'),false);
+        assert.deepEqual(calls,[]);
+        if(fail) reject(new Error('catálogo indisponível')); else resolve(manifest);
+        await mounting;
+        assert.ok(controls.every(node=>node.disabled===fail));
+        assert.equal(nodes['empresa-form'].listeners.has('submit'),!fail);
+        assert.deepEqual(calls,fail?[]:[['2026-07',cnpj]]);
+      });
+    }
   }
 });

@@ -7,6 +7,7 @@ import { afterEach, test } from 'node:test';
 
 const originalScript = await readFile(new URL('./finalize.mjs', import.meta.url));
 const dirs = [];
+const helperFiles = await Promise.all(['scripts/publish-optional-index.mjs','static/js/catalog.mjs','static/js/atomic-v11-index.mjs'].map(async path=>[path,await readFile(new URL('../'+path,import.meta.url))]));
 const sample = () => ({
   current: '2026-07',
   snapshots: [{ date: '2026-07', files: { cnpjs: {
@@ -38,9 +39,10 @@ async function fixture(mutator = async () => {}) {
   }
   for (const jsFile of ['boot.mjs', 'examples.mjs', 'search-app.mjs', 'duckdb-runtime.mjs', 'query-core.mjs',
     'dataset.mjs', 'catalog.mjs', 'record.mjs', 'pages.mjs', 'history.mjs', 'page-helpers.mjs',
-    'atomic-record.mjs', 'atomic-browser.mjs']) {
+    'atomic-record.mjs', 'atomic-browser.mjs', 'atomic-v11-index.mjs', 'company-index-selection.mjs']) {
     await writeFile(file('site/static/js/' + jsFile), '// mock: ' + jsFile);
   }
+  for (const [path,bytes] of helperFiles) await writeFile(file('site/'+path),bytes);
   const manifest = sample();
   await mutator({ manifest, file });
   const canonical = Buffer.from(JSON.stringify(manifest, null, 2) + '\n');
@@ -76,12 +78,12 @@ test('preserva exatamente os bytes da origem no destino e anuncia a competência
   assert.doesNotMatch(html, /__FICHA_CURRENT_/);
 });
 
-test('preserva bytes de todos os treze módulos JS e do CSS SSG', async () => {
+test('preserva bytes de todos os módulos JS e do CSS SSG', async () => {
   const f = await fixture();
   assert.equal(run(f).status, 0);
   for (const name of ['boot.mjs', 'examples.mjs', 'search-app.mjs', 'duckdb-runtime.mjs', 'query-core.mjs',
     'dataset.mjs', 'catalog.mjs', 'record.mjs', 'pages.mjs', 'history.mjs', 'page-helpers.mjs',
-    'atomic-record.mjs', 'atomic-browser.mjs']) {
+    'atomic-record.mjs', 'atomic-browser.mjs', 'atomic-v11-index.mjs', 'company-index-selection.mjs']) {
     assert.deepEqual(await readFile(f.file('site/dist/ficha/js/' + name)),
       await readFile(f.file('site/static/js/' + name)), name);
   }
@@ -162,3 +164,9 @@ test('rejeita rótulo slug no botão Abrir ficha da página empresa', async () =
     empresa.replace('aria-label="Abrir ficha"', 'aria-label="abrir-ficha"'));
   rejected(f, /Botão Abrir ficha sem nome acessível em português/);
 });
+
+function v11Index(){const date='2026-08';return {current:date,snapshots:[{date,files:{lookups:{url:'https://archive.org/download/ficha-'+date+'/lookups.json',size:100,sha256:'b'.repeat(64)},companies:{schema_version:'1.1.0',shard_by:'cnpj_base_prefix_or_base36_mod_100_v1',shards:Array.from({length:100},(_,i)=>{const shard=String(i).padStart(2,'0');return {shard,url:'https://archive.org/download/ficha-'+date+'/wire-1.1/companies-'+shard+'.zip',size:100,sha1:'a'.repeat(40)};})}}}]};}
+test('publica índice 1.1 opcional byte a byte, sem substituir julho',async()=>{const bytes=Buffer.from(JSON.stringify(v11Index(),null,2)+'\n');const f=await fixture(({file})=>writeFile(file('web/public/manifest-atomic-v1.1.json'),bytes));const result=run(f);assert.equal(result.status,0,result.stderr);assert.deepEqual(await readFile(f.file('site/dist/ficha/manifest-atomic-v1.1.json')),bytes);assert.deepEqual(await readFile(f.file('site/dist/ficha/manifest.json')),f.canonical);});
+test('recusa índice opt-in com shard fora do namespace',async()=>{const m=v11Index();m.snapshots[0].files.companies.shards[0].url='https://archive.org/download/ficha-2026-08/companies-00.zip';const f=await fixture(({file})=>writeFile(file('web/public/manifest-atomic-v1.1.json'),JSON.stringify(m)));rejected(f,/Identidade de shard 1.1 inválida/);});
+
+test('recusa índice opt-in sem identidade do lookup',async()=>{const m=v11Index();delete m.snapshots[0].files.lookups;const f=await fixture(({file})=>writeFile(file('web/public/manifest-atomic-v1.1.json'),JSON.stringify(m)));rejected(f,/Lookup da competência ausente/);});

@@ -147,3 +147,20 @@ export function rowCountSeries(manifest,key) {
       ? snap.row_counts[key] : null,
   }));
 }
+
+export const LOOKUP_LIMIT = 1024 * 1024;
+/** Validate the declared lookup identity without claiming remote byte verification. */
+export function lookupPin(files, date) {
+  const pin = files?.lookups;
+  const url = pin?.url;
+  const expected = `https://archive.org/download/ficha-${date}/lookups.json`;
+  if (url !== expected) throw new Error('Lookup da competência ausente ou URL arquivística divergente');
+  if (!Number.isSafeInteger(pin.size) || pin.size < 1 || pin.size > LOOKUP_LIMIT) {
+    throw new Error('Tamanho do lookup não declarado ou fora do orçamento');
+  }
+  const sha256 = pin.sha256;
+  if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) {
+    throw new Error('SHA-256 do lookup ausente ou inválido no manifesto');
+  }
+  return {url, size:pin.size, sha256};
+}
