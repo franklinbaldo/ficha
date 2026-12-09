@@ -17,7 +17,7 @@ export function planStreet({term, uf, municipality = '', mode = 'typed'}) {
   if (city && !/^\d{4}$/.test(city)) throw Error('Município RFB: quatro dígitos, não código IBGE');
   let value = normalizeStreet(term);
   if (mode === 'name') {
-    const prefix = /^([A-Z]+)\s+/.exec(value);
+    const prefix = /^([A-Z]+)\.?\s+/.exec(value);
     if (prefix && types.has(prefix[1])) value = value.slice(prefix[0].length);
   }
   if ((value.match(/[\p{L}\p{N}]/gu) ?? []).length < 3) throw Error('Informe pelo menos três letras ou números do logradouro');

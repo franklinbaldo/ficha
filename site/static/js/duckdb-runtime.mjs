@@ -7,6 +7,7 @@ export async function createDuckDBEngine({
   WorkerImpl = Worker,
   URLImpl = URL,
   BlobImpl = Blob,
+  disposeTimeoutMs = 1000,
 } = {}) {
   const duckdb = await loadModule();
   const bundle = await duckdb.selectBundle(duckdb.getJsDelivrBundles());
@@ -28,8 +29,16 @@ export async function createDuckDBEngine({
   // Own the worker independently of the DuckDB RPC wrapper. A rejected
   // terminate RPC must not leave it alive when the next query starts.
   const dispose = () => disposal ??= (async () => {
-    try { await db?.terminate(); }
-    finally { await worker.terminate(); }
+    let timer;
+    try {
+      await Promise.race([
+        Promise.resolve().then(() => db?.terminate()),
+        new Promise(resolve => { timer = setTimeout(resolve, disposeTimeoutMs); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      await worker.terminate();
+    }
   })();
   try {
     db = new duckdb.AsyncDuckDB(new duckdb.ConsoleLogger(), worker);

@@ -10,20 +10,43 @@ export function normalizeCep(input) {
   return /^\d{5}-?\d{3}$/.test(value) ? value.replace('-', '') : null;
 }
 
-export async function queryByCep(db, cep) {
+export async function queryByCep(db, cep, cleanupTimeoutMs = 1000) {
   if (normalizeCep(cep) !== cep) throw new Error('CEP inválido');
-  return queryAddresses(db, {sql: "SELECT cnpj, uf, municipio_codigo, logradouro_normalizado, numero, bairro, cep FROM enderecos WHERE cep = ? ORDER BY uf, municipio_codigo, logradouro_normalizado, numero, cnpj LIMIT 51", params: [cep]});
+  return queryAddresses(db, {sql: "SELECT cnpj, uf, municipio_codigo, logradouro_normalizado, numero, bairro, cep FROM enderecos WHERE cep = ? ORDER BY uf, municipio_codigo, logradouro_normalizado, numero, cnpj LIMIT 51", params: [cep]}, cleanupTimeoutMs);
 }
-export async function queryAddresses(db, {sql, params}) {
+export async function queryAddresses(db, {sql, params}, cleanupTimeoutMs = 1000) {
   const conn = await db.connect();
-  let stmt;
+  let stmt, failed = false;
   try {
     stmt = await conn.prepare(sql);
     const result = await stmt.query(...params);
     return result.toArray().map(row => row.toJSON());
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    try { if (stmt) await stmt.close(); } finally { await conn.close(); }
+    await closeAddressResources(failed, cleanupTimeoutMs, stmt, conn);
   }
+}
+
+// Only bound cleanup; the caller disposes the engine after each address search.
+async function closeAddressResources(operationFailed, timeoutMs, ...resources) {
+  let cleanupFailed = false, firstError;
+  for (const resource of resources) {
+    if (!resource) continue;
+    let timer;
+    try {
+      await Promise.race([
+        Promise.resolve().then(() => resource.close()),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('DuckDB: tempo limite ao fechar recurso de endereços')), timeoutMs);
+        }),
+      ]);
+    } catch (error) {
+      if (!cleanupFailed) { cleanupFailed = true; firstError = error; }
+    } finally { clearTimeout(timer); }
+  }
+  if (!operationFailed && cleanupFailed) throw firstError;
 }
 
 export function addressFile(dataset) {
@@ -37,13 +60,17 @@ export function addressFile(dataset) {
   return file;
 }
 
-export async function attachAddresses(db, file, duckdb) {
+export async function attachAddresses(db, file, duckdb, cleanupTimeoutMs = 1000) {
   if (!duckdb?.DuckDBDataProtocol?.HTTP) throw new Error('DuckDB HTTP protocol required');
   await db.registerFileURL('enderecos.parquet', file.url, duckdb.DuckDBDataProtocol.HTTP, false);
   const conn = await db.connect();
+  let failed = false;
   try {
     await conn.query("CREATE OR REPLACE VIEW enderecos AS SELECT * FROM 'enderecos.parquet'");
-  } finally { await conn.close(); }
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally { await closeAddressResources(failed, cleanupTimeoutMs, conn); }
 }
 
 export function mountCepSearch({
