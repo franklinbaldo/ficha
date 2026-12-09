@@ -724,6 +724,15 @@ def _date_expr(col: str) -> str:
     )
 
 
+def _cnpj_prefix_buckets(
+    con: duckdb.DuckDBPyConnection, table: str, key: str
+) -> list[str]:
+    """Discover nonempty ASCII CNPJ buckets; retain one for an empty output."""
+    rows = con.execute(f"SELECT DISTINCT LEFT({key}, 1) FROM {table} ORDER BY 1").fetchall()
+    alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    return [p for (p,) in rows if p and len(p) == 1 and p in alphabet] or ["0"]
+
+
 def _cnpjs_chunk_select_sql(  # noqa: PLR0913
     est_alias: str,
     emp_alias: str,
@@ -880,7 +889,7 @@ def write_cnpjs_parquet(
         """
     )
     # W1.3 (docs/perf-plan-2026-05.md §1.3): partition the join by
-    # `LEFT(cnpj_basico, 1)` digit. The first attempt (run 25859177161)
+    # `LEFT(cnpj_basico, 1)` character. The first attempt (run 25859177161)
     # added `WHERE LEFT(est.cnpj_basico, 1) = '0'` to the COPY's main
     # SELECT, but DuckDB's optimizer didn't propagate the predicate
     # across the LEFT JOINs to `empresa` and `simples` — bucket 0 still
@@ -902,9 +911,10 @@ def write_cnpjs_parquet(
         shutil.rmtree(parts_dir)
     parts_dir.mkdir(parents=True, exist_ok=True)
     try:
-        for _bucket in "0123456789":
+        buckets = _cnpj_prefix_buckets(con, "estabelecimento", "cnpj_basico")
+        for _bucket in buckets:
             _part_path = parts_dir / f"part-{_bucket}.parquet"
-            log.info("    writing cnpjs bucket %s/10 → %s", _bucket, _part_path.name)
+            log.info("    writing cnpjs bucket %s → %s", _bucket, _part_path.name)
             # Pre-filter the three big inputs into per-bucket temps so
             # the COPY's joins hash ~1/10 of each table instead of the
             # full ~67M-row empresa / ~48M-row simples (which is what
@@ -949,7 +959,7 @@ def write_cnpjs_parquet(
         # row-group streaming in DuckDB; peak memory is just one row
         # group's worth, not the full table. Paths inlined for the same
         # DuckDB 1.5.2 quirk noted on the partition loop above.
-        log.info("    merging %d bucket parts → %s", 10, output_path.name)
+        log.info("    merging %d bucket parts → %s", len(buckets), output_path.name)
         _parts_glob = parts_dir / "part-*.parquet"
         con.execute(
             f"""
@@ -1391,7 +1401,7 @@ def write_raizes_parquet_from_cnpjs(
     # Production run 31435386961 proved that the global four-way LEFT JOIN
     # spills ~71 GiB and fills 99.5% of the Actions filesystem. The eager
     # aggregates above are already safe; bound only this final operator by
-    # first digit of cnpj_base, preserving the exact projection/join semantics.
+    # first character of cnpj_base, preserving the exact projection/join semantics.
     parts_dir = output_path.parent / f"{output_path.stem}.parts"
     shutil.rmtree(parts_dir, ignore_errors=True)
     parts_dir.mkdir(parents=True, exist_ok=True)
@@ -1412,8 +1422,8 @@ def write_raizes_parquet_from_cnpjs(
     _empty = ibis.literal([], type="array<string>")
     try:
         written_parts: list[Path] = []
-        for prefix in "0123456789":
-            log.info("      raizes bucket %s/9: materializing inputs", prefix)
+        for prefix in _cnpj_prefix_buckets(con, "_raizes_empresa", "cnpj_base"):
+            log.info("      raizes bucket %s: materializing inputs", prefix)
             for source, target in bucket_sources:
                 con.execute(
                     f"CREATE OR REPLACE TEMP TABLE {target} AS "
