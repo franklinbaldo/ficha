@@ -724,9 +724,7 @@ def _date_expr(col: str) -> str:
     )
 
 
-def _cnpj_prefix_buckets(
-    con: duckdb.DuckDBPyConnection, table: str, key: str
-) -> list[str]:
+def _cnpj_prefix_buckets(con: duckdb.DuckDBPyConnection, table: str, key: str) -> list[str]:
     """Discover nonempty ASCII CNPJ buckets; retain one for an empty output."""
     rows = con.execute(f"SELECT DISTINCT LEFT({key}, 1) FROM {table} ORDER BY 1").fetchall()
     alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"

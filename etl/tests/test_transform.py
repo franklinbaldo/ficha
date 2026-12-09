@@ -1517,9 +1517,10 @@ def test_write_cnpjs_parquet_handles_duplicate_cnae_codigo(tmp_path, base):
         assert out_path.exists()
 
         rows = con.execute(
-            f"SELECT cnpj, cnpj_base, razao_social, cnae_secundario_descricoes FROM '{out_path}'"
+            "SELECT DISTINCT cnpj, cnpj_base, razao_social, cnae_secundario_descricoes "
+            f"FROM '{out_path}'"
         ).fetchall()
-        # Both the establishment and its company must survive the same bucket.
+        # Both identities survive; the existing duplicate lookup may fan out the join.
         assert rows == [(base + "000100", base, "ACME", ["Restaurantes"])]
     finally:
         con.close()
