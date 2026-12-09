@@ -104,10 +104,23 @@ def observe_descriptor_http_readback(
     return observe_http_readback(client, cohort, digest, checkpoint)
 
 
+def _unique_pending_object(pairs: list[tuple[str, object]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate pending descriptor key")
+        result[key] = value
+    return result
+
+
 def _pending_descriptor_digest(cohort: RawCohort, raw: bytes) -> str:
-    descriptor = json.loads(raw)
+    descriptor = json.loads(raw, object_pairs_hook=_unique_pending_object)
     if not isinstance(descriptor, dict) or descriptor.get("date") != cohort.month:
         raise ValueError("descriptor does not match cohort month")
+    if "raw_custody" in descriptor:
+        raise ValueError("pending descriptor already contains custody claims")
+    # Match the envelope parser before consumption, including float overflow.
+    json.dumps(descriptor, allow_nan=False)
     source = descriptor.get("source_attestation")
     if not isinstance(source, dict) or (
         source.get("schema") != "ficha-parsed-source-receipt-binding-v1"

@@ -12,6 +12,7 @@ import pytest
 from ficha_etl.manifest import write_production_descriptor
 from ficha_etl.raw_cohort import RawCohort
 from ficha_etl.raw_cohort_readback import (
+    consume_and_observe_descriptor,
     observe_descriptor_http_readback,
     observe_http_readback,
 )
@@ -100,6 +101,32 @@ def test_cohort_http_readback_checkpoint(tmp_path):
                     client, cohort, descriptor_path, descriptor_checkpoint
                 )
             assert not requests and not descriptor_checkpoint.exists()
+
+        valid = json.dumps(descriptor).encode()
+        malformed = (
+            b'{"date":"other",' + valid[1:],
+            valid.replace(b'"run_id":', b'"run_id":"other", "run_id":'),
+            b'{"raw_custody":null,' + valid[1:],
+            b'{"extra":NaN,' + valid[1:],
+            b'{"extra":1e999,' + valid[1:],
+        )
+
+        def forbid_consume(*args):
+            pytest.fail("invalid pending descriptor reached consumer")
+
+        for raw in malformed:
+            requests.clear()
+            descriptor_path.write_bytes(raw)
+            with pytest.raises(ValueError):
+                observe_descriptor_http_readback(
+                    client, cohort, descriptor_path, descriptor_checkpoint
+                )
+            with pytest.raises(ValueError):
+                consume_and_observe_descriptor(
+                    client, cohort, descriptor_path, descriptor_checkpoint, forbid_consume
+                )
+            assert not requests and not descriptor_checkpoint.exists()
+            assert descriptor_path.read_bytes() == raw
 
         write_production_descriptor(descriptor_path, descriptor)
         for _ in range(2):
