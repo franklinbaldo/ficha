@@ -163,7 +163,8 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
             },
         }
         if opt_in:
-            result["files"]["lookups"]["url"] = "https://archive.org/download/ficha-2026-07/lookups.json"
+            lookup_url = "https://archive.org/download/ficha-2026-07/lookups.json"
+            result["files"]["lookups"]["url"] = lookup_url
         return result
 
     monkeypatch.setattr(cli, "build_production_descriptor", build_descriptor)
