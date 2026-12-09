@@ -3,6 +3,7 @@
 import hashlib
 import json
 import zipfile
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -148,7 +149,14 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         lambda *args: {
             "date": "2026-07",
             "row_counts": {"cnpjs": 10},
-            "files": {"cnpjs": {"sha256": "1" * 64}},
+            "files": {
+                name: {"sha256": "1" * 64, "sha1": "2" * 40, "size": 1}
+                for name in cli._STANDARD_FILE_NAMES
+            },
+            "lookups": {
+                name: {"sha256": "1" * 64, "sha1": "2" * 40, "size": 1}
+                for name in ("cnaes", "motivos", "municipios", "naturezas", "paises", "qualificacoes")
+            },
         },
     )
     args = cli.build_parser().parse_args(
@@ -222,6 +230,44 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
                             authority=authority,
                         )
                     assert len(confirmations) == 2
+                else:
+                    # Exercise the actual CLI entrypoint and source receipt.
+                    # Only legacy transport admission and the final PUT are doubles.
+                    submitted = []
+
+                    def submit(month, output_dir, payload, **kwargs):
+                        assert month == "2026-07" and output_dir == out
+                        assert payload == envelope
+                        submitted.append(payload)
+                        return SimpleNamespace(upload=[], reuse=[])
+
+                    argv = [
+                        "upload-outputs",
+                        "--month",
+                        "2026-07",
+                        "--output-dir",
+                        str(out),
+                        "--descriptor",
+                        str(authorized),
+                        "--custody-dir",
+                        str(tmp_path),
+                    ]
+                    with monkeypatch.context() as m:
+                        m.delenv("GITHUB_RUN_ID", raising=False)
+                        m.delenv("GITHUB_RUN_ATTEMPT", raising=False)
+                        m.setattr(cli, "_require_safe_legacy_shard_upload", lambda: None)
+                        m.setattr(cli, "submit_outputs_fail_closed", submit)
+                        with pytest.raises(ValueError, match="authority unavailable"):
+                            cli.main(argv)
+                        assert not submitted
+                        m.setattr(cli, "_require_secret", lambda name: "synthetic")
+                        assert cli.main(argv, custody_authority=authority) == 0
+                        assert len(submitted) == 1
+                        m.setenv("GITHUB_RUN_ID", "100")
+                        m.setenv("GITHUB_RUN_ATTEMPT", "1")
+                        with pytest.raises(ValueError, match="different execution attempt|override"):
+                            cli.main(argv, custody_authority=authority)
+                        assert len(submitted) == 1
         assert acquired == ["2026-07"]
         assert len(transformed) == 1
         assert len(mirror) == 37
@@ -231,7 +277,8 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         assert json.loads(descriptor.read_bytes())["source_attestation"][
             "raw_upload_status"
         ] == "pending"
-        assert len(confirmations) == (1 if mode == "authorize-refused" else 2)
+        expected_confirmations = {"authorize-refused": 1, "authorize": 3}
+        assert len(confirmations) == expected_confirmations.get(mode, 2)
         return
     if mode in {"job", "job-readback-change"}:
         with httpx.Client(transport=httpx.MockTransport(handle), trust_env=False) as client:
