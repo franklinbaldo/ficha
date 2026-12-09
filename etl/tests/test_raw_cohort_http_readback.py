@@ -140,6 +140,13 @@ def test_cohort_http_readback_checkpoint(tmp_path):
                     invalid_client, cohort, descriptor_path, descriptor_checkpoint, forbid_consume
                 )
         assert not requests and not descriptor_checkpoint.exists()
+        with httpx.Client(transport=httpx.MockTransport(handler), trust_env=False) as closed_client:
+            closed_client.close()
+            with pytest.raises(RawReadbackError, match="requires an open client"):
+                consume_and_observe_descriptor(
+                    closed_client, cohort, descriptor_path, descriptor_checkpoint, forbid_consume
+                )
+        assert not requests and not descriptor_checkpoint.exists()
         for _ in range(2):
             raw = descriptor_path.read_bytes()
             requests.clear()

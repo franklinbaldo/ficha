@@ -87,8 +87,11 @@ def produce_and_authorize(
         raise ValueError("authorized cohort job requires a pending.json descriptor")
     directory = descriptor.parent
     for name in ("pending.json", "observation.json", "authorized.json"):
-        if (directory / name).exists():
+        artifact = directory / name
+        if artifact.exists() or artifact.is_symlink():
             raise FileExistsError(f"custody artifact already exists: {name}")
+        if checkpoint.resolve() == artifact.resolve():
+            raise ValueError(f"checkpoint aliases custody artifact: {name}")
     require_custody_run_id()
     production = produce_and_observe(args, client=client, checkpoint=checkpoint, consume=consume)
     claims = resolve_claims(production)

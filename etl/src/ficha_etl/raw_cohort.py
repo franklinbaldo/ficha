@@ -73,8 +73,8 @@ class RawCohort:
             pins.append(RawPin(name, size, digest))
         cohort = cls(month, run_id, root, tuple(pins))
         for pin in cohort.pins:
-            with cohort.open_verified(pin.name):
-                pass
+            with cohort._open_regular(pin.name) as handle:
+                cohort._verify(handle, pin)
         return cohort
 
     @property
@@ -109,6 +109,13 @@ class RawCohort:
         pin = next((p for p in self.pins if p.name == name), None)
         if pin is None:
             raise ValueError("name not in cohort")
+        with self._open_regular(name) as handle:
+            self._verify(handle, pin)
+            yield handle
+            self._verify(handle, pin)
+
+    @contextmanager
+    def _open_regular(self, name: str) -> Iterator[BinaryIO]:
         path = self.root / name
         if not stat.S_ISREG(path.lstat().st_mode):
             raise ValueError("cohort entry is not a regular file")
@@ -119,6 +126,4 @@ class RawCohort:
         with os.fdopen(fd, "rb", buffering=0) as handle:
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 raise ValueError("cohort descriptor is not a regular file")
-            self._verify(handle, pin)
             yield handle
-            self._verify(handle, pin)

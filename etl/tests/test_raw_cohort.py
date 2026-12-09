@@ -175,3 +175,20 @@ def test_staged_rejects_symlink_leaf(tmp_path, staged):
         pytest.skip("file symlinks unavailable")
     with pytest.raises(ValueError, match="not a regular file"):
         RawCohort.from_staged("2026-08", "run-a", tmp_path, staged)
+
+
+def test_admission_hashes_each_pin_once_but_consumption_checks_twice(tmp_path, staged, monkeypatch):
+    real_digest = hashlib.file_digest
+    calls = []
+
+    def counted(handle, *args, **kwargs):
+        calls.append(handle.fileno())
+        return real_digest(handle, *args, **kwargs)
+
+    monkeypatch.setattr(hashlib, "file_digest", counted)
+    cohort = RawCohort.from_staged("2026-08", "run-a", tmp_path, staged)
+    assert len(calls) == 37
+    calls.clear()
+    with cohort.open_verified(cohort.pins[0].name) as handle:
+        assert handle.read()
+    assert len(calls) == 2

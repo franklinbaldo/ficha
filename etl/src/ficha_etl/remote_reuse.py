@@ -219,11 +219,15 @@ def fetch_item_metadata(
                 response = client.get(url)
                 if response.status_code == 200:
                     try:
-                        return response.json()
+                        payload = response.json()
                     except ValueError as exc:
                         # JSON inválido é resposta estrutural, não transitória.
                         log.warning("metadata de %s ilegível: %s", url, exc)
                         return None
+                    if not isinstance(payload, dict):
+                        log.warning("metadata de %s não é um objeto JSON", url)
+                        return None
+                    return payload
                 if response.status_code in _TRANSIENT_STATUS:
                     transient = f"HTTP {response.status_code}"
                 else:

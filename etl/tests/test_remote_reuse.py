@@ -467,6 +467,13 @@ def test_metadata_does_not_retry_invalid_json() -> None:
     assert client.calls == 1, "JSON inválido não é falha transitória"
 
 
+@pytest.mark.parametrize("body", ["[]", "[1]", '"upstream"', "42", "false", "null"])
+def test_metadata_non_object_json_is_ambiguous(body: str) -> None:
+    client = _FakeClient([httpx.Response(200, text=body)])
+    assert fetch_item_metadata(MONTH, client=client, sleep=lambda _: None) is None
+    assert client.calls == 1
+
+
 def test_metadata_failure_never_becomes_reuse() -> None:
     client = _FakeClient([_response(503), _response(503), _response(503)])
     metadata = fetch_item_metadata(MONTH, client=client, attempts=3, sleep=lambda _: None)
