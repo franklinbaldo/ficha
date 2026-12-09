@@ -17,6 +17,7 @@ import httpx
 from . import monthly_sharded
 from .monthly_custody_artifact import persist_observed_binding
 from .monthly_observed_binding import ObservedCustodyAuthority
+from .monthly_source_authorization import require_custody_run_id
 from .raw_cohort import RawPin
 from .raw_cohort_readback import ReadbackObservation, consume_and_observe_descriptor_with_batch
 from .raw_readback import RawBatchObservation
@@ -85,6 +86,7 @@ def produce_and_authorize(
     for name in ("pending.json", "observation.json", "authorized.json"):
         if (directory / name).exists():
             raise FileExistsError(f"custody artifact already exists: {name}")
+    require_custody_run_id()
     production = produce_and_observe(args, client=client, checkpoint=checkpoint, consume=consume)
     claims = resolve_claims(production)
     return persist_observed_binding(

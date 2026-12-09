@@ -131,6 +131,9 @@ def test_duplicate_pending_rejected(production):
 def test_first_job_persists_separate_bound_artifacts(tmp_path, monkeypatch, production, allowed):
     from ficha_etl import monthly_cohort_job as job
 
+    monkeypatch.delenv("GITHUB_RUN_ID", raising=False)
+    monkeypatch.delenv("GITHUB_RUN_ATTEMPT", raising=False)
+    monkeypatch.setenv("FICHA_SOURCE_RUN_ID", "local:test")
     pending, obs, claims, authority = production
     path = tmp_path / "pending.json"
     args = SimpleNamespace(descriptor=path)

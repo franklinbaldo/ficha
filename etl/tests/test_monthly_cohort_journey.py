@@ -34,6 +34,8 @@ from ficha_etl.raw_readback import RawReadbackError
     ],
 )
 def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypatch, mode):
+    monkeypatch.delenv("GITHUB_RUN_ID", raising=False)
+    monkeypatch.delenv("GITHUB_RUN_ATTEMPT", raising=False)
     monkeypatch.setenv("FICHA_SOURCE_RUN_ID", "test:run:7")
     root = tmp_path / "raw"
     out = tmp_path / "out"

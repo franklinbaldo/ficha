@@ -43,6 +43,18 @@ def _expected_source_run_id() -> str | None:
     return None
 
 
+def require_custody_run_id() -> str:
+    """Resolve the explicit identity shared by authorized producer and consumers."""
+    if ("GITHUB_RUN_ID" in os.environ) != ("GITHUB_RUN_ATTEMPT" in os.environ):
+        raise ValueError("custody requires complete GitHub run and attempt identity")
+    if "GITHUB_RUN_ID" in os.environ and "FICHA_SOURCE_RUN_ID" in os.environ:
+        raise ValueError("FICHA_SOURCE_RUN_ID cannot override GitHub custody attempt")
+    run_id = _expected_source_run_id()
+    if run_id is None or not run_id.strip():
+        raise ValueError("custody requires explicit execution identity")
+    return run_id
+
+
 def _source_receipt_bytes(path: Path, month: str, run_id: str) -> bytes:
     """Validate a parsed-source gate receipt, NOT RFB ZIP authentication."""
     raw = path.read_bytes()
