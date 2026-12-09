@@ -149,7 +149,13 @@ export async function mountCompany(doc, {loadManifest = fetchManifest, lookup = 
 export function renderArchiveSelection(doc, parent, manifest, date, filter='') {
   const {selected,entries,totals}=archiveView(manifest,date);
   const term=filter.trim().toLocaleLowerCase('pt-BR');
-  const shown=entries.filter(file=>file.key.toLocaleLowerCase('pt-BR').includes(term));
+  const fileName=file=>{
+    if(!file.url) return '';
+    const encoded=new URL(file.url).pathname.split('/').at(-1);
+    try { return decodeURIComponent(encoded); } catch { return encoded; }
+  };
+  const shown=entries.filter(file=>file.key.toLocaleLowerCase('pt-BR').includes(term) ||
+    fileName(file).toLocaleLowerCase('pt-BR').includes(term));
   parent.replaceChildren();
   add(doc,parent,'h2',competenceLabel(selected.date)+' · '+selected.date,'section-title');
   const summary=add(doc,parent,'div','','stat-strip');
@@ -164,6 +170,10 @@ export function renderArchiveSelection(doc, parent, manifest, date, filter='') {
     const row=add(doc,head,'span','','archive-summary-row');
     add(doc,row,'strong',file.key);
     add(doc,row,'span',formatBytes(file.size),'archive-summary-size');
+    // Explain matches that are not visible in the catalogue key, without
+    // increasing the unfiltered list's height.
+    if(term && !file.key.toLocaleLowerCase('pt-BR').includes(term))
+      add(doc,row,'span','Nome no endereço: '+fileName(file),'archive-match-name');
     const body=add(doc,detail,'div','','archive-detail');
     if(file.sha256) add(doc,body,'code','SHA-256 declarado: '+file.sha256);
     else if(file.sha1) add(doc,body,'code','SHA-1 declarado: '+file.sha1);

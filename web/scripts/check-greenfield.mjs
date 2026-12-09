@@ -207,6 +207,25 @@ try {
         assert.ok(dimensions.scrollWidth<=dimensions.viewportWidth+1,
           'Detalhe aberto com digest e link deve reflow a 320 CSS px: '+JSON.stringify(dimensions));
       }
+      // Search the actual filename copied from the catalog, not the logical key.
+      assert.ok(beforeFilter.url,'shard de controle precisa de URL declarada');
+      const filename=decodeURIComponent(new URL(beforeFilter.url).pathname.split('/').at(-1));
+      assert.ok(filename && !beforeFilter.key.toLowerCase().includes(filename.toLowerCase()),
+        'nome real deve exercitar um caminho diferente da pesquisa por chave');
+      await filter.fill(filename.toUpperCase());
+      const byFilename=archiveRegion.locator('details.archive-file');
+      assert.equal(await byFilename.count(),1,'nome real do shard deve localizar um único arquivo');
+      assert.equal((await counter.textContent()).trim(),'1 de '+files+' arquivos exibidos');
+      const filenameIdentity=await byFilename.evaluate(item=>({
+        key:item.querySelector('summary strong')?.textContent.trim(),
+        size:item.querySelector('summary .archive-summary-size')?.textContent.trim(),
+        digest:item.querySelector('.archive-detail code')?.textContent.trim()??null,
+        url:item.querySelector('.archive-detail a')?.getAttribute('href')??null,
+      }));
+      assert.deepEqual(filenameIdentity,beforeFilter,'nome real deve localizar o mesmo arquivo');
+      assert.equal(page.url(),archiveUrl,'nome real não altera competência');
+      assert.equal(await page.locator('#acervo-resultado .stat-strip').textContent(),declaredSummary);
+      view.checks.push({page:'acervo-filename',filename,matched:1,preservesCatalogIdentity:true});
       await filter.fill('nenhum-arquivo-corresponde');
       assert.equal(await page.locator('#acervo-resultado .archive-file').count(),0);
       assert.match(await page.locator('#acervo-resultado').textContent(),/Nenhum arquivo corresponde ao filtro/);

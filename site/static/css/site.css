@@ -133,6 +133,7 @@ button[aria-disabled="true"] { background:var(--green-deep); opacity:1; cursor:p
 .archive-summary-row { display:inline-flex; vertical-align:top; gap:.25rem 1rem; flex-wrap:wrap;
   justify-content:space-between; width:100%; min-width:0; }
 .archive-summary-row strong { overflow-wrap:anywhere; min-width:0; }
+.archive-match-name { flex-basis:100%; min-width:0; overflow-wrap:anywhere; }
 .archive-detail { padding:0 0 1.3rem; }
 .archive-detail code { display:block; max-width:100%; overflow-wrap:anywhere; font-size:.8rem; margin-bottom:1rem; }
 .filter-row { display:flex; gap:1rem; flex-wrap:wrap; }
