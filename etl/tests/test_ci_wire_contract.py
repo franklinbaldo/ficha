@@ -105,7 +105,7 @@ def _assert_contract(workflow: dict) -> None:
 
     linux = _filters(workflow, "etl")
     windows = _filters(workflow, "etl-windows")
-    assert linux == windows + list(G634_LINUX_ONLY_SELECTORS), "Unexpected Linux-only wire selectors"
+    assert linux == windows + list(G634_LINUX_ONLY_SELECTORS), "Unexpected Linux-only selectors"
     assert {pattern for pattern in windows if pattern.startswith("web/")} == ETL_CROSS_SELECTORS
     for path in WEB_TO_PYTHON:
         assert _covers(linux, path), f"Python Test skipped for TS wire input: {path}"
