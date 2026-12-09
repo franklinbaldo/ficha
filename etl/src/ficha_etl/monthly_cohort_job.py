@@ -16,13 +16,16 @@ import httpx
 
 from . import monthly_sharded
 from .raw_cohort import RawPin
-from .raw_cohort_readback import ReadbackObservation, consume_and_observe_descriptor
+from .raw_cohort_readback import ReadbackObservation, consume_and_observe_descriptor_with_batch
+from .raw_readback import RawBatchObservation
 
 
 @dataclass(frozen=True)
 class ObservedProduction:
     pending_descriptor: bytes
     observation: ReadbackObservation
+    pins: tuple[RawPin, ...]
+    batch: RawBatchObservation
 
 
 def produce_and_observe(
@@ -45,10 +48,13 @@ def produce_and_observe(
     if cohort is None:
         raise ValueError("cohort job did not return the acquired pins")
     pending = descriptor.read_bytes()
-    observation = consume_and_observe_descriptor(client, cohort, descriptor, checkpoint, consume)
+    observation, batch = consume_and_observe_descriptor_with_batch(
+        client, cohort, descriptor, checkpoint, consume
+    )
     if (
         observation.descriptor_sha256 != hashlib.sha256(pending).hexdigest()
         or descriptor.read_bytes() != pending
     ):
         raise ValueError("pending descriptor changed during cohort job")
-    return ObservedProduction(pending, observation)
+    # Both inventories are evidence for an independent authority, not authority.
+    return ObservedProduction(pending, observation, cohort.pins, batch)

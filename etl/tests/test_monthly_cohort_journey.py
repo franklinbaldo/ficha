@@ -139,6 +139,14 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
                     args, client=client, checkpoint=checkpoint, consume=consume
                 )
                 assert result.pending_descriptor == descriptor.read_bytes()
+                assert result.pins is transformed[0].pins
+                assert sorted((p.name, p.size, p.sha256) for p in result.pins) == [
+                    (p.name, p.size, p.sha256) for p in result.batch.objects
+                ]
+                assert result.batch.month == result.observation.month
+                assert result.batch.total_size == sum(p.size for p in result.pins)
+                assert not result.batch.publication_authorized
+                assert not result.batch.future_writes_fenced
                 assert result.observation.cohort_sha256 == transformed[0].identity
                 assert result.observation.descriptor_sha256 == hashlib.sha256(
                     result.pending_descriptor

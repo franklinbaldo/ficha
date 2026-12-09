@@ -68,6 +68,17 @@ def observe_http_readback(
     publication until independent source, intent and fence proofs exist.
     No checkpoint can skip a read or grant publication authority.
     """
+    observation, _ = observe_http_readback_with_batch(client, cohort, descriptor_sha256, checkpoint)
+    return observation
+
+
+def observe_http_readback_with_batch(
+    client: httpx.Client,
+    cohort: RawCohort,
+    descriptor_sha256: str,
+    checkpoint: Path,
+) -> tuple[ReadbackObservation, raw_readback.RawBatchObservation]:
+    """Retain the verified physical observations without a second readback."""
     if len(descriptor_sha256) != 64 or any(c not in "0123456789abcdef" for c in descriptor_sha256):
         raise ValueError("invalid descriptor digest")
     observation = ReadbackObservation(
@@ -84,7 +95,7 @@ def observe_http_readback(
     ):
         raise ValueError("readback differs from cohort")
     _record_observation(observation, checkpoint)
-    return observation
+    return observation, batch
 
 
 def observe_descriptor_http_readback(
@@ -147,12 +158,26 @@ def consume_and_observe_descriptor(
     The caller must own the staging and inject an authorized consumer/reader;
     offline callers use synthetic transports. Prior effects are not rolled back.
     """
+    observation, _ = consume_and_observe_descriptor_with_batch(
+        client, cohort, descriptor_path, checkpoint, consume
+    )
+    return observation
+
+
+def consume_and_observe_descriptor_with_batch(
+    client: httpx.Client,
+    cohort: RawCohort,
+    descriptor_path: Path,
+    checkpoint: Path,
+    consume: Callable[[RawPin, Iterator[bytes]], None],
+) -> tuple[ReadbackObservation, raw_readback.RawBatchObservation]:
+    """Return the same readback and its historical per-object evidence."""
     raw = descriptor_path.read_bytes()
     digest = _pending_descriptor_digest(cohort, raw)
     consume_pinned_cohort(cohort, consume)
     if descriptor_path.read_bytes() != raw:
         raise ValueError("descriptor changed during pinned consumption")
-    return observe_http_readback(client, cohort, digest, checkpoint)
+    return observe_http_readback_with_batch(client, cohort, digest, checkpoint)
 
 
 def _record_observation(observation: ReadbackObservation, checkpoint: Path) -> None:
