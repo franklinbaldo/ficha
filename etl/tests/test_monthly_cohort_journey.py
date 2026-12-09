@@ -8,13 +8,23 @@ import httpx
 import pytest
 
 from ficha_etl import monthly_sharded as cli
+from ficha_etl.monthly_cohort_job import produce_and_observe
 from ficha_etl.monthly_source_bag_gate import EXPECTED_PARTS, _write_receipt
 from ficha_etl.raw_cohort_readback import consume_and_observe_descriptor
 from ficha_etl.raw_readback import RawReadbackError
 
 
 @pytest.mark.parametrize(
-    "mode", ["success", "corrupt", "wrong-binding", "changed-descriptor", "partial"]
+    "mode",
+    [
+        "success",
+        "corrupt",
+        "wrong-binding",
+        "changed-descriptor",
+        "partial",
+        "job",
+        "job-readback-change",
+    ],
 )
 def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypatch, mode):
     monkeypatch.setenv("FICHA_SOURCE_RUN_ID", "test:run:7")
@@ -76,6 +86,8 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         body = mirror[name]
         if mode == "corrupt" and name == sorted(mirror)[-1]:
             body = bytes([body[0] ^ 1]) + body[1:]
+        if mode == "job-readback-change" and name == sorted(mirror)[-1]:
+            descriptor.write_bytes(descriptor.read_bytes() + b"\n")
         return httpx.Response(200, stream=httpx.ByteStream(body))
 
     def consume(pin, chunks):
@@ -117,6 +129,31 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
             "--no-verify",
         ]
     )
+    if mode in {"job", "job-readback-change"}:
+        with httpx.Client(transport=httpx.MockTransport(handle), trust_env=False) as client:
+            if mode == "job-readback-change":
+                with pytest.raises(ValueError, match="pending descriptor changed"):
+                    produce_and_observe(
+                        args, client=client, checkpoint=checkpoint, consume=consume
+                    )
+            else:
+                result = produce_and_observe(
+                    args, client=client, checkpoint=checkpoint, consume=consume
+                )
+                assert result.pending_descriptor == descriptor.read_bytes()
+                assert result.observation.cohort_sha256 == transformed[0].identity
+                assert result.observation.descriptor_sha256 == hashlib.sha256(
+                    result.pending_descriptor
+                ).hexdigest()
+        assert acquired == ["2026-07"]
+        assert len(transformed) == 1
+        assert len(mirror) == 37
+        assert reads == sorted(mirror)
+        assert checkpoint.exists()
+        assert json.loads(descriptor.read_bytes())["source_attestation"][
+            "raw_upload_status"
+        ] == "pending"
+        return
     cohort = cli.command_produce(args)
     assert cohort is not None and cohort is transformed[0]
     assert acquired == ["2026-07"]
