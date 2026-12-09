@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { Field, List, Utf8, vectorFromArray } from 'apache-arrow';
 import { EstabelecimentoSchema as PublicV1CnpjSchema } from '../schemas/v1/estabelecimento';
 import { RaizSchema as PublicV1RaizSchema } from '../schemas/v1/raiz';
 import { okfParquetRowSchemas } from './okf-row-schemas';
 import { SocioSchema as PublicV1SocioSchema } from '../schemas/v1/socio';
 import {
   getOkfConvenienceView,
+  materializeOkfPreviewRow,
   okfConvenienceViews,
   validateOkfConvenienceViewRows,
 } from './okf-views';
@@ -397,6 +399,52 @@ describe('OKF convenience views', () => {
     expect(
       validateOkfConvenienceViewRows('socios_de_raizes_ativas', [unattestedSocio])
     ).toEqual([unattestedSocio]);
+  });
+
+  it('materializes Arrow LIST values before strict public-v1 preview validation', () => {
+    const list = new List(new Field('item', new Utf8(), true));
+    const codes = vectorFromArray([['6201501'], []], list);
+    const descriptions = vectorFromArray([['Exemplo'], []], list);
+    const fields = [
+      new Field('cnae_secundario_codigos', list),
+      new Field('cnae_secundario_descricoes', list),
+    ];
+    for (const index of [0, 1]) {
+      const row = {
+        ...cnpjWholeRow,
+        cnae_secundario_codigos: codes.get(index),
+        cnae_secundario_descricoes: descriptions.get(index),
+      };
+      expect(Array.isArray(row.cnae_secundario_codigos)).toBe(false);
+      expect(() => validateOkfConvenienceViewRows('empresas_ativas', [row]))
+        .toThrow(/cnae_secundario_codigos/);
+      const materialized = materializeOkfPreviewRow(row, fields);
+      expect(validateOkfConvenienceViewRows('empresas_ativas', [materialized])).toEqual([{
+        ...cnpjWholeRow,
+        cnae_secundario_codigos: index === 0 ? ['6201501'] : [],
+        cnae_secundario_descricoes: index === 0 ? ['Exemplo'] : [],
+      }]);
+      expect(Array.isArray(row.cnae_secundario_codigos)).toBe(false);
+    }
+  });
+
+  it('keeps invalid LIST elements, nulls, missing and extra columns invalid', () => {
+    const list = new List(new Field('item', new Utf8(), true));
+    const fields = [new Field('cnae_secundario_codigos', list)];
+    const invalid = vectorFromArray([[null]], list).get(0);
+    const { cnae_secundario_codigos: _codes, ...missing } = cnpjWholeRow;
+    for (const row of [
+      { ...cnpjWholeRow, cnae_secundario_codigos: invalid },
+      { ...cnpjWholeRow, cnae_secundario_codigos: null },
+      { ...cnpjWholeRow, cnae_secundario_codigos: '6201501' },
+      missing,
+      { ...cnpjWholeRow, unexpected_column: 'extra' },
+    ]) {
+      expect(() => validateOkfConvenienceViewRows('empresas_ativas', [
+        materializeOkfPreviewRow(row, fields),
+      ])).toThrow(/returned invalid Cnpj row/);
+    }
+    expect(materializeOkfPreviewRow(cnpjWholeRow, fields)).toEqual(cnpjWholeRow);
   });
 
   it('fails closed for unknown view names', () => {

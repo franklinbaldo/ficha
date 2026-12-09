@@ -39,7 +39,7 @@ import { okfConvenienceViews } from '../generated/ficha-okf.views';
       // @ts-nocheck -- página experimental; fronteiras de dados ficam tipadas em lib/.
       import { createOkfLab } from '../lib/okf-lab';
       import { benchmarkOkfConvenienceView } from '../lib/okf-benchmark';
-      import { previewOkfConvenienceView, validateOkfConvenienceViewRows } from '../lib/okf-views';
+      import { materializeOkfPreviewRow, previewOkfConvenienceView, validateOkfConvenienceViewRows } from '../lib/okf-views';
 
       const status = document.getElementById('status');
       const error = document.getElementById('error');
@@ -59,7 +59,9 @@ import { okfConvenienceViews } from '../generated/ficha-okf.views';
 
       function render(name, table) {
         const columns = table.schema.fields.slice(0, 5).map((field) => field.name);
-        const rows = validateOkfConvenienceViewRows(name, table.toArray().map((row) => row.toJSON()));
+        const rows = validateOkfConvenienceViewRows(name, table.toArray().map((row) =>
+          materializeOkfPreviewRow(row.toJSON(), table.schema.fields)
+        ));
         if (rows.length === 0) {
           result.textContent = 'A amostra não retornou linhas.';
           return;

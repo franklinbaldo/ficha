@@ -1,4 +1,5 @@
 import type * as duckdb from '@duckdb/duckdb-wasm';
+import { DataType } from 'apache-arrow';
 import { okfConvenienceViews } from '../generated/ficha-okf.views';
 import { EstabelecimentoSchema } from '../schemas/v1/estabelecimento';
 import { RaizSchema } from '../schemas/v1/raiz';
@@ -16,6 +17,30 @@ export function getOkfConvenienceView(name: string) {
   const view = okfConvenienceViews.find((item) => item.name === name);
   if (!view) throw new Error(`Unknown OKF convenience view: ${name}`);
   return view;
+}
+
+// Arrow StructRow.toJSON() is shallow: LIST values are still Vectors.
+// Use the field's type tag rather than instanceof: DuckDB-WASM can bundle
+// a different version of Arrow from the one imported by this module.
+export function materializeOkfPreviewRow(
+  row: Record<string, unknown>,
+  fields: readonly { name: string; type: unknown }[]
+): Record<string, unknown> {
+  const materialized = { ...row };
+  for (const field of fields) {
+    const value = row[field.name];
+    if (
+      DataType.isList(field.type) &&
+      value !== null &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      Symbol.iterator in value &&
+      typeof value[Symbol.iterator] === 'function'
+    ) {
+      materialized[field.name] = Array.from(value as Iterable<unknown>);
+    }
+  }
+  return materialized;
 }
 
 export function validateOkfConvenienceViewRows(name: string, rows: readonly unknown[]) {
