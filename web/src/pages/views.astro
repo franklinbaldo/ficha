@@ -12,7 +12,7 @@ import { okfConvenienceViews } from '../generated/ficha-okf.views';
     <main>
       <p class="eyebrow">Experimento OKF + DuckDB-WASM</p>
       <h1>Views declaradas</h1>
-      <p class="intro">Queries versionadas no bundle OKF, executadas sobre os Parquets publicados. Os previews têm cinco linhas e são validados contra o Zod gerado do mesmo contrato.</p>
+      <p class="intro">Queries versionadas no bundle OKF, executadas sobre os Parquets publicados. Os previews têm até cinco linhas e são validados contra os schemas públicos v1, sem aceitar colunas extras.</p>
       <p id="status" role="status">Preparando relações…</p>
 
       <section class="views" aria-label="Views disponíveis">
@@ -39,7 +39,7 @@ import { okfConvenienceViews } from '../generated/ficha-okf.views';
       // @ts-nocheck -- página experimental; fronteiras de dados ficam tipadas em lib/.
       import { createOkfLab } from '../lib/okf-lab';
       import { benchmarkOkfConvenienceView } from '../lib/okf-benchmark';
-      import { previewOkfConvenienceView, validateOkfConvenienceViewRows } from '../lib/okf-views';
+      import { materializeOkfPreviewRow, previewOkfConvenienceView, validateOkfConvenienceViewRows } from '../lib/okf-views';
 
       const status = document.getElementById('status');
       const error = document.getElementById('error');
@@ -59,7 +59,9 @@ import { okfConvenienceViews } from '../generated/ficha-okf.views';
 
       function render(name, table) {
         const columns = table.schema.fields.slice(0, 5).map((field) => field.name);
-        const rows = validateOkfConvenienceViewRows(name, table.toArray().map((row) => row.toJSON()));
+        const rows = validateOkfConvenienceViewRows(name, table.toArray().map((row) =>
+          materializeOkfPreviewRow(row.toJSON(), table.schema.fields)
+        ));
         if (rows.length === 0) {
           result.textContent = 'A amostra não retornou linhas.';
           return;

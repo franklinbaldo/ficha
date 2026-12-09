@@ -15,8 +15,19 @@ export async function createOkfLab(): Promise<OkfLab> {
   if (!snapshot) throw new Error('Manifesto sem snapshot corrente válido');
 
   const db = await createDuckDB();
-  await attachCnpjs(db, snapshot.files.cnpjs.url);
-  await attachRaizes(db, snapshot.files.raizes.url);
-  await attachSocios(db, snapshot.files.socios.url);
-  return { db, snapshotDate: snapshot.date };
+  try {
+    await attachCnpjs(db, snapshot.files.cnpjs.url);
+    await attachRaizes(db, snapshot.files.raizes.url);
+    await attachSocios(db, snapshot.files.socios.url);
+    return { db, snapshotDate: snapshot.date };
+  } catch (cause) {
+    // No caller receives the partially initialized engine. Release its worker
+    // without masking the original attachment error if cleanup also fails.
+    try {
+      await db.terminate();
+    } catch {
+      // Preserve the attachment error for the page's error message.
+    }
+    throw cause;
+  }
 }

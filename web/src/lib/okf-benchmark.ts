@@ -1,5 +1,9 @@
 import type * as duckdb from '@duckdb/duckdb-wasm';
-import { previewOkfConvenienceView, validateOkfConvenienceViewRows } from './okf-views';
+import {
+  materializeOkfPreviewRow,
+  previewOkfConvenienceView,
+  validateOkfConvenienceViewRows,
+} from './okf-views';
 
 export type OkfViewBenchmark = {
   name: string;
@@ -23,7 +27,7 @@ export async function benchmarkOkfConvenienceView(
     const table = await previewOkfConvenienceView(db, name, 5);
     validateOkfConvenienceViewRows(
       name,
-      table.toArray().map((row) => row.toJSON())
+      table.toArray().map((row) => materializeOkfPreviewRow(row.toJSON(), table.schema.fields))
     );
     samplesMs.push(performance.now() - startedAt);
   }

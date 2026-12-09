@@ -1,8 +1,8 @@
 # P4-A: matriz OKF / Zod / Parquet publicado
 
 Estado de referência: `main@98c5c110d9938d55b40c91d2309c99e40b186758` (16/11/2026).
-Escopo: **observação e testes de compatibilidade**, sem alterar schemas físicos,
-manifesto, publicações, views ou a RFC 0001 (Accepted). A RFC 0001A continua Draft.
+Escopo: testes de compatibilidade e correção focal do consumidor legado v1,
+sem alterar schemas físicos, manifesto, publicações, SQL ou a RFC 0001 (Accepted). A RFC 0001A continua Draft.
 
 ## Fronteira observada
 
@@ -57,7 +57,7 @@ de **dívida existente**, não autorização para aceitar linhas através do Zod
 gerado. Se o gerador ou os contratos forem corrigidos por decisão posterior,
 a lista deve ser revisada junto à mudança, com teste de valores reais/nulos.
 
-## Fronteira provisória de validação (proposta, não aprovada)
+## Fronteira de validação (correção focal proposta)
 
 Até a decisão da ADR 0027 e de versionamento, o contrato **público v1**
 é a referência observável para valores recebidos pelas views. O Zod
@@ -71,9 +71,9 @@ de paridade sozinho não detectaria esse enfraquecimento). Campos de
 metadados do gerado não são colunas e ficam fora desse teste.
 
 A futura escolha de contrato por `schema_version`/competência e a
-política de colunas extras nas views requerem decisão coordenada com
-🐙 Polvo e 🐘 Elefante. Nada aqui altera o parser em runtime, o
-Parquet físico, o contrato publicado ou a RFC 0001 aceita.
+política futura de colunas extras requerem decisão coordenada com
+🐙 Polvo e 🐘 Elefante. Esta PR preserva a rejeição de extras na view
+legada e não altera o Parquet físico, o contrato publicado ou a RFC 0001.
 
 ## Garantias e lacunas do teste isolado
 
@@ -116,27 +116,29 @@ O adaptador `web/src/lib/okf-row-schemas.ts` também não seleciona o
 contrato pela versão do snapshot. Ambas são dependências de decisão do
 Elefante/Polvo e não foram alteradas.
 
-### Consumidor de views do Astro legado: fronteira observável
+### Consumidor de views do Astro legado: correção focal R526
 
-O módulo legado `web/src/lib/okf-views.ts` chama
-`getOkfParquetRowSchema(view.output)` e depois `safeParse(row)`.
-Esse adaptador usa **Zod gerado OKF** (`web/src/lib/okf-row-schemas.ts`),
-não o schema público v1. Para `Socio`, o v1 permite
-`cnpj_socio: null`, enquanto o gerado exige `z.string()`. Uma linha
-sintética de sócio PF com esse campo nulo é aceita por
-`web/src/schemas/v1/socio.ts`, mas recusada por
-`validateOkfConvenienceViewRows('socios_de_raizes_ativas', ...)`.
-O teste Vitest do consumidor registra explicitamente as duas expectativas,
-sem alterar o comportamento atual.
+Historicamente o consumidor chamava `getOkfParquetRowSchema(view.output)`
+e rejeitava sócio PF com `cnpj_socio: null` ou Cnpj com
+`nome_fantasia: null`, mas aceitava enums inválidos como porte 99.
+A correção desta PR usa os Zods públicos v1 com `.strict()` somente
+na validação de saída de `web/src/lib/okf-views.ts`. Não altera o gerado,
+o SQL, o contrato público, a seleção por competência ou o site SSG.
 
-Essa diferença é **dívida já conhecida**, não um incidente novo na
-home pública SSG (`site/`), que é separada do módulo Astro `web/`.
-O teste não consulta Parquet remoto nem prova que determinada linha
-foi publicada. Antes de usar esse validador numa busca SSG ou substituir
-o contrato gerado, decidir com 🐙 Polvo/🐘 Elefante qual contrato lógico
-e versão governam valores `null`, enums e campos ausentes (ADR 0027,
-PR #253 ainda em proposta). Não equiparar a paridade estática SQL/Zod
-à aceitação de linhas pelo validador.
+As contraprovas dos dois schemas continuam: 28 campos nullable em linhas
+completas (22 Cnpj, 1 Raiz, 5 Socio), sete enums (3/1/3), 86 campos
+obrigatórios e colunas extras. Os testes do consumidor passam a exigir
+aceitação dos 27 nulos e recusa dos seis enums inválidos nas duas saídas
+existentes (Cnpj e Socio), inclusive no segundo item de um lote.
+Coluna ausente continua diferente de null; coluna extra continua rejeitada.
+Raiz é input da view relacional, não uma saída efetivamente testada.
+
+Validar uma linha não atesta o SELECT/JOIN: Cnpj inativo e Socio sem
+Raiz apresentada ainda podem ter formato válido. A SQL é testada
+separadamente, sem prova de competência, PK/FK ou bytes publicados.
+Esta correção é candidata para o consumidor legado v1, não uma decisão
+da ADR #253 sobre futuros contratos/versões ou prova de incidente no SSG.
+A PR permanece draft até os checks aplicáveis e a coordenação.
 
 ## Baseline independente de colunas públicas v1 (18/11/2026)
 
@@ -165,8 +167,91 @@ sobre o SHA de origem da PR, sem instalar pacotes, gerar dados ou usar
 segredos. Uma PR que só altera `knowledge/**` não deve depender do filtro
 `web/**` do job atual de CI, que não observa esse diretório.
 
-**Próxima decisão, não executada:** alinhar política de `null` e versão
-com o dono do contrato público, e só então revisar gerador/consumidores e
-acrescentar provas de `safeParse`/Parquet sobre fixtures. A avaliação das
+**Próxima decisão, não executada:** alinhar versão e política futura com
+o dono do contrato público antes de modificar o gerador ou outros consumidores. A avaliação das
 RFCs 0001/0001A pertence ao Polvo e ao Elefante. Não se propõe nova
 materialização física.
+
+### Regressão de SQL executável com fixtures isoladas (R164)
+
+`knowledge/tests/test_okf_view_sql_semantics.py` lê a declaração JSON
+das duas views no artefato TypeScript **gerado** e executa o próprio SQL
+em relações SQLite sintéticas e pequenas. Confere que `empresas_ativas`
+seleciona código `02`, mas não `08` ou `NULL`; e que o JOIN de
+`socios_de_raizes_ativas` exclui raiz ausente, contagem zero e `NULL`.
+
+Uma contraprova adicional alimenta **duas linhas Raiz para o mesmo
+`cnpj_base`**, ambas ativas: o JOIN devolve a mesma linha Socio duas
+vezes. Isso demonstra que a SQL não impõe unicidade de raiz e que a
+cardinalidade depende de um contrato físico/relacional externo.
+
+**Limite essencial:** SQLite cobre somente o subconjunto SELECT/JOIN
+portável destas duas declarações; não executa DuckDB-WASM, Astro,
+Parquet remoto ou dados RFB. Não comprova duplicatas reais nem erro no
+produto. A próxima validação precisa de DuckDB com PK/FK e um oráculo
+raw→consulta→produto sob versão fixada. Nenhuma política foi aprovada
+pela ADR 0027; esta PR continua DRAFT/HOLD.
+
+### DuckDB e Parquet sintético: teste de cardinalidade e chaves (R165)
+
+A regressão `etl/tests/test_okf_view_duckdb_parquet.py` executa as
+**declarações SQL geradas existentes**, sem reescrevê-las, sobre três
+relações criadas como arquivos Parquet locais pelo DuckDB. O caso ativo
+`'02'` continua separado de `'08'`/NULL. Duas linhas Raiz ativas com a
+mesma chave e dois sócios distintos dessa chave produzem **quatro**
+linhas no JOIN gerado, enquanto um oráculo independente `EXISTS`
+preserva **duas**: a divergência decorre da multiplicidade física de
+Raiz, não do `safeParse` de Socio. Esse oráculo representa a regra
+hipotética «ao menos uma Raiz ativa», que ainda precisa de aprovação
+semântica.
+
+O teste também tenta carregar o mesmo Parquet duplicado numa tabela
+DuckDB com `PRIMARY KEY(cnpj_base)` e exige erro de restrição;
+outro controle, com `PRIMARY KEY` e `FOREIGN KEY` **declaradas**
+em tabelas DuckDB independentes, rejeita tanto uma segunda Raiz quanto
+um sócio órfão e faz JOIN e `EXISTS` coincidirem preservando os dois
+sócios válidos. **Uma tabela DuckDB restrita não torna automaticamente
+os arquivos Parquet publicados restritos.** Nenhuma política de
+deduplicação, abortar publicação ou substituir JOIN por `EXISTS`
+é decidida por esta regressão.
+
+São dados locais, sintéticos e com apenas as colunas consumidas pelas
+views. Não são os 52/18/16 campos inteiros, não exercitam DuckDB-WASM
+no navegador nem autenticam Parquet publicado, snapshot por competência,
+PK/FK reais, integridade do JOIN em produção ou o site SSG. O teste
+deve ser exercido no job ETL Linux/Windows com DuckDB instalado;
+o gate OKF Python stdlib continua separadamente. A ADR #253 e a
+decisão de contrato/versão permanecem em HOLD.
+
+
+### Competência sintética: pareamento em SQLite (R166)
+
+A SQL OKF gerada roda em SQLite sobre Cnpj, Socio e Raiz sintéticas de
+`2026-07` e `2026-08`. Ambos os conjuntos passam na unicidade de Raiz e
+ausência de sócios órfãos; um oráculo Python literal confirma as duas
+views. Trocar somente Raiz entre meses altera o JOIN: PK/FK de cada
+snapshot não certificam pareamento temporal. Rótulos não são evidência
+RFB. O teste R165 cobre DuckDB/Parquet sintético separadamente;
+sem bytes publicados, site, ETL ou decisão de contrato (ADR #253 HOLD).
+
+### Saída idêntica, competência distinta (R167)
+
+Teste SQLite sintético: Raiz de `2026-07` tem 1 ativo; de `2026-08`, 2.
+Hashes das tuplas diferem, mas a SQL gerada devolve os mesmos sócios.
+Chaves únicas, ausência de órfãos e paridade da saída **não provam**
+pareamento temporal: requer-se proveniência/competência de **cada input**.
+Não usa Parquet RFB, site publicado ou hashes de arquivos reais;
+nenhum contrato ou produto é alterado.
+
+### Identidade declarada e recibos incompletos (R169–R171)
+
+`knowledge/tests/test_okf_view_manifest_pairing.py` cruza as duas views
+geradas com quatro competências, `schema_version`, URL, tamanho e
+SHA-256 declarados no manifesto versionado. Trocar Raiz entre meses
+muda a identidade composta (R169); alterar bytes e digest declarados
+conjuntamente só é detectado por recibo anterior **simulado** (R170).
+A regressão R171 recusa URLs HTTPS sem autoridade e com userinfo; um
+recibo apenas para Raiz não cobre o input Socio do mesmo JOIN.
+Mesmo uma URL bem formada, um hash declarado e recibos hipotéticos
+não autenticam bytes físicos nem origem RFB. Sem rede, publicação ou
+aprovação da ADR #253; PR #346 DRAFT/HOLD.

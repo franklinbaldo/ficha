@@ -1,6 +1,17 @@
 import type * as duckdb from '@duckdb/duckdb-wasm';
+import { DataType } from 'apache-arrow';
 import { okfConvenienceViews } from '../generated/ficha-okf.views';
-import { getOkfParquetRowSchema } from './okf-row-schemas';
+import { EstabelecimentoSchema } from '../schemas/v1/estabelecimento';
+import { RaizSchema } from '../schemas/v1/raiz';
+import { SocioSchema } from '../schemas/v1/socio';
+
+// The legacy preview consumes public v1 rows, not OKF document metadata.
+// Keep the existing strict projection boundary (extra columns are an error).
+const publicV1ViewRows = {
+  Cnpj: EstabelecimentoSchema.strict(),
+  Raiz: RaizSchema.strict(),
+  Socio: SocioSchema.strict(),
+} as const;
 
 export function getOkfConvenienceView(name: string) {
   const view = okfConvenienceViews.find((item) => item.name === name);
@@ -8,9 +19,34 @@ export function getOkfConvenienceView(name: string) {
   return view;
 }
 
+// Arrow StructRow.toJSON() is shallow: LIST values are still Vectors.
+// Use the field's type tag rather than instanceof: DuckDB-WASM can bundle
+// a different version of Arrow from the one imported by this module.
+export function materializeOkfPreviewRow(
+  row: Record<string, unknown>,
+  fields: readonly { name: string; type: unknown }[]
+): Record<string, unknown> {
+  const materialized = { ...row };
+  for (const field of fields) {
+    const value = row[field.name];
+    if (
+      DataType.isList(field.type) &&
+      value !== null &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      Symbol.iterator in value &&
+      typeof value[Symbol.iterator] === 'function'
+    ) {
+      materialized[field.name] = Array.from(value as Iterable<unknown>);
+    }
+  }
+  return materialized;
+}
+
 export function validateOkfConvenienceViewRows(name: string, rows: readonly unknown[]) {
   const view = getOkfConvenienceView(name);
-  const schema = getOkfParquetRowSchema(view.output);
+  const schema = publicV1ViewRows[view.output];
+  if (!schema) throw new Error(`Unknown public v1 view row type: ${view.output}`);
   return rows.map((row, index) => {
     const parsed = schema.safeParse(row);
     if (!parsed.success) {
