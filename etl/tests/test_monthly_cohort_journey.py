@@ -16,6 +16,7 @@ from ficha_etl.monthly_custody_artifact import require_transported_binding
 from ficha_etl.monthly_source_bag_gate import EXPECTED_PARTS, _write_receipt
 from ficha_etl.raw_cohort_readback import consume_and_observe_descriptor
 from ficha_etl.raw_readback import RawReadbackError
+from .monthly_dry_run_shard import assert_dry_run_shard
 from .test_transform import ESTABELECIMENTO_ROWS, _build_full_fixture_zips, _zip_with_csv
 
 
@@ -301,8 +302,9 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         "--raw-cohort-dir",
         str(root),
         "--skip-raw-upload",
-        "--no-verify",
     ]
+    if mode != "dry-run-v11":
+        produce_argv.append("--no-verify")
     if opt_in:
         produce_argv.append("--opt-in-v11")
     args = cli.build_parser().parse_args(produce_argv)
@@ -333,6 +335,7 @@ def test_produce_returns_same_pins_for_transport_and_readback(tmp_path, monkeypa
         canonical = json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()
         assert hashlib.sha256(canonical).hexdigest() == transformed[0].identity
         _assert_dry_run_relations(out, payload)
+        assert_dry_run_shard(out, payload, tmp_path / "shards", _DRY_ROOTS, _DRY_ORDERS, _DRY_DVS)
         gate_path = out.parent / "evidence" / "monthly-estabelecimento-key-gate.json"
         gate = json.loads(gate_path.read_bytes())
         assert gate["status"] == "ok"
