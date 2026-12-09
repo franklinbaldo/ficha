@@ -39,7 +39,11 @@ export function renderHistoryComparison(doc, parent, older, newer) {
     for(const row of compareRecords(older.data,newer.data)) {
       const tr = add(doc,tbody,'tr');
       if(row.changed) tr.className='changed';
-      add(doc,tr,'th',row.label).setAttribute('scope','row');
+      const heading = add(doc,tr,'th',row.label);
+      heading.setAttribute('scope','row');
+      if (row.changed) add(doc,heading,'small',row.before === row.after
+        ? ' · Valores observados diferentes; exibição igual'
+        : ' · Diferença observada','fineprint');
       add(doc,tr,'td',row.before);
       add(doc,tr,'td',row.after);
     }
@@ -126,14 +130,23 @@ export async function mountHistory(doc,{loadManifest=fetchManifest,lookup=fetchH
     }
     return valid;
   };
-  const validFrom = selectRequested(from,'de',protobufMonths[1].date);
-  const validTo = selectRequested(to,'ate',comparableManifest.current);
-  const initial=params().get('cnpj');
-  if(initial) input.value=initial;
+  const referenceIndex = protobufMonths.findIndex(s=>s.date===comparableManifest.current);
+  // The declared reference need not be the newest comparable snapshot.
+  const previous = protobufMonths[referenceIndex+1];
+  const defaultFrom = previous?.date ?? comparableManifest.current;
+  const defaultTo = previous ? comparableManifest.current : protobufMonths[referenceIndex-1].date;
+  const validFrom = selectRequested(from,'de',defaultFrom);
+  const validTo = selectRequested(to,'ate',defaultTo);
+  const initial=requested.getAll('cnpj');
+  const ambiguousCnpj=initial.length>1;
+  const ambiguousCnpjMessage='CNPJ solicitado ambíguo. Informe um único CNPJ para comparar.';
+  if(ambiguousCnpj) input.value='';
+  else if(initial[0]) input.value=initial[0];
   const invalidDatesMessage = 'Competência solicitada inválida, ambígua ou sem índice Protobuf numérico v1. Selecione duas competências disponíveis.';
   status(state,validFrom && validTo
     ? 'Escolha duas competências com índice Protobuf numérico v1.'
     : invalidDatesMessage, !(validFrom && validTo));
+  if (ambiguousCnpj && validFrom && validTo) status(state,ambiguousCnpjMessage,true);
   let busy = false;
   const selection = watchSelection(
     [[input, 'input'], [from, 'change'], [to, 'change']], state, output,
@@ -147,6 +160,10 @@ export async function mountHistory(doc,{loadManifest=fetchManifest,lookup=fetchH
     const start=from.value, end=to.value;
     if (!comparableDates.has(start) || !comparableDates.has(end)) {
       status(state,invalidDatesMessage,true);
+      return;
+    }
+    if (params().getAll('cnpj').length>1 && !input.value.trim()) {
+      status(state,ambiguousCnpjMessage,true);
       return;
     }
     const cnpj=canonicalCnpj(input.value);

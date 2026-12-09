@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mountHistory} from '../static/js/history.mjs';
+import {mountHistory,renderHistoryComparison} from '../static/js/history.mjs';
 
 class Element {
   constructor(tag='') {
@@ -81,5 +81,88 @@ test('História conserva defaults sem parâmetros e par explícito válido',asyn
       assert.equal(nodes['historia-fim'].value,'2026-07');
       assert.equal(nodes['historia-estado'].dataset.kind,'info');
     });
+  }
+});
+
+test('História seleciona par cronológico em torno da referência comparável',async()=>{
+  const dates=['2026-05','2026-06','2026-07','2026-08'];
+  for(const [current,available,expected] of [
+    [dates[3],dates,[dates[2],dates[3]]],
+    [dates[2],dates,[dates[1],dates[2]]],
+    [dates[1],dates,[dates[0],dates[1]]],
+    [dates[0],dates,[dates[0],dates[1]]],
+    [dates[0],dates.slice(0,2),[dates[0],dates[1]]],
+    [dates[3],dates.slice(0,3),[dates[1],dates[2]]],
+    [dates[2],[dates[0],dates[2],dates[3]],[dates[0],dates[2]]],
+  ]){
+    await withUrl('',async()=>{
+      const {nodes,doc}=fixture(),calls=[];
+      const original=globalThis.location.href;
+      const catalogue={current,snapshots:dates.map(date=>({date,files:available.includes(date)
+        ? {companies:{shard_by:'cnpj_base_prefix_2',shards:[]}} : {}}))};
+      await mountHistory(doc,{loadManifest:async()=>catalogue,lookup:async(_m,date,id)=>{
+        calls.push([date,id]);return {date,cnpj:id,state:'found',data:{cnpj:id}};
+      }});
+      assert.deepEqual([nodes['historia-inicio'].value,nodes['historia-fim'].value],expected,current);
+      assert.equal(globalThis.location.href,original);
+      await nodes['historia-form'].listeners.get('submit')({preventDefault(){}});
+      assert.deepEqual(calls,expected.map(date=>[date,cnpj]));
+    });
+  }
+});
+
+test('História recusa CNPJ repetido e permite correção sem mudar competências',async()=>{
+  for(const duplicate of ['&cnpj=00000000000191','&%63npj='+cnpj,'&cnpj=']){
+    await withUrl('&de=2026-06&ate=2026-07'+duplicate,async()=>{
+      const {nodes,doc}=fixture(),calls=[];
+      const original=globalThis.location.href;
+      await mountHistory(doc,{loadManifest:async()=>manifest(),lookup:async(_m,date,id)=>{
+        calls.push([date,id]);return {date,cnpj:id,state:'found',data:{cnpj:id}};
+      }});
+      const input=nodes['historia-cnpj'],state=nodes['historia-estado'];
+      const submit=()=>nodes['historia-form'].listeners.get('submit')({preventDefault(){}});
+      assert.equal(input.value,'');
+      assert.equal(state.dataset.kind,'error');
+      assert.match(state.textContent,/CNPJ solicitado ambíguo/);
+      assert.equal(globalThis.location.href,original);
+      await submit();
+      assert.deepEqual(calls,[]);
+      assert.equal(globalThis.location.href,original);
+      assert.match(state.textContent,/CNPJ solicitado ambíguo/);
+      input.value=cnpj;
+      input.listeners.get('input')();
+      await submit();
+      assert.deepEqual(calls,[['2026-06',cnpj],['2026-07',cnpj]]);
+      assert.deepEqual(globalThis.location.searchParams.getAll('cnpj'),[cnpj]);
+      assert.equal(globalThis.location.searchParams.get('de'),'2026-06');
+      assert.equal(globalThis.location.searchParams.get('ate'),'2026-07');
+      assert.equal(globalThis.location.searchParams.get('origem'),'teste');
+      assert.equal(globalThis.location.hash,'#secao');
+    });
+  }
+});
+
+test('História indica diferenças por texto, inclusive quando os valores exibidos coincidem',()=>{
+  const {doc}=fixture(),parent=new Element('main');
+  renderHistoryComparison(doc,parent,
+    {date:'2026-06',state:'found',data:{razao_social:'Antes',nome_fantasia:null,uf:'RO',opcao_simples:false,capital_social:0}},
+    {date:'2026-07',state:'found',data:{razao_social:'Depois',nome_fantasia:'',uf:'RO',opcao_simples:true,capital_social:0}});
+  const all=(node,tag)=>[...(node.tag===tag?[node]:[]),...node.children.flatMap(c=>all(c,tag))];
+  const rows=all(parent,'tr').slice(1);
+  for(const [label,oldValue,newValue,marker] of [
+    ['Razão social','Antes','Depois',' · Diferença observada'],
+    ['Nome fantasia','Não informado','Não informado',' · Valores observados diferentes; exibição igual'],
+    ['UF','RO','RO',null],
+    ['Opção pelo Simples','Não','Sim',' · Diferença observada'],
+    ['Capital social (valor cadastral)','0','0',null],
+  ]){
+    const r=rows.find(row=>row.children[0].textContent===label);
+    assert.ok(r,label);
+    assert.equal(r.children.length,3);
+    assert.equal(r.children[0].attributes.scope,'row');
+    assert.equal(r.children[1].textContent,oldValue);
+    assert.equal(r.children[2].textContent,newValue);
+    assert.equal(r.children[0].children[0]?.textContent??null,marker);
+    assert.equal(r.className==='changed',marker!==null);
   }
 });
