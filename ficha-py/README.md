@@ -8,8 +8,22 @@ frontend. See [ADR 0017](../docs/adr/0017-ibis-shared-analytical-layer.md).
 
 ## Install
 
+Install directly from the FICHA repository (Python 3.10+ and Git):
+
 ```bash
-pip install ficha-py
+pip install "ficha-py @ git+https://github.com/franklinbaldo/ficha.git#subdirectory=ficha-py"
+```
+
+If you already have a checkout, run this from the repository root instead:
+
+```bash
+pip install ./ficha-py
+```
+
+Verify the installation without accessing a remote snapshot:
+
+```bash
+python -c "import ficha_py; print(ficha_py.__file__)"
 ```
 
 ## Quick start (notebook)
