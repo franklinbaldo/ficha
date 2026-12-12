@@ -32,8 +32,9 @@ python -c "import ficha_py; print(ficha_py.__file__)"
 import ficha_py
 from ficha_py import _
 
-# Stream parquets directly from the Internet Archive (no download).
-con = ficha_py.connect_ia(month="2026-04")
+# Example month listed in web/public/manifest.json with all seven main parquets.
+# Remote availability (including the six lookup parquets) is required.
+con = ficha_py.connect_ia(month="2026-07")
 
 # Five companies in São Paulo
 ficha_py.cnpjs(con).filter(_.uf == "SP").limit(5).execute()
