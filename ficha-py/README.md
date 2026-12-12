@@ -8,8 +8,22 @@ frontend. See [ADR 0017](../docs/adr/0017-ibis-shared-analytical-layer.md).
 
 ## Install
 
+Install directly from the FICHA repository (Python 3.10+ and Git):
+
 ```bash
-pip install ficha-py
+pip install "ficha-py @ git+https://github.com/franklinbaldo/ficha.git#subdirectory=ficha-py"
+```
+
+If you already have a checkout, run this from the repository root instead:
+
+```bash
+pip install ./ficha-py
+```
+
+Verify the installation without accessing a remote snapshot:
+
+```bash
+python -c "import ficha_py; print(ficha_py.__file__)"
 ```
 
 ## Quick start (notebook)
@@ -18,8 +32,9 @@ pip install ficha-py
 import ficha_py
 from ficha_py import _
 
-# Stream parquets directly from the Internet Archive (no download).
-con = ficha_py.connect_ia(month="2026-04")
+# Example month listed in web/public/manifest.json with all seven main parquets.
+# Remote availability (including the six lookup parquets) is required.
+con = ficha_py.connect_ia(month="2026-07")
 
 # Five companies in São Paulo
 ficha_py.cnpjs(con).filter(_.uf == "SP").limit(5).execute()

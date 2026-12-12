@@ -4,10 +4,11 @@ Ibis expressions over the CNPJ parquets published on the Internet Archive
 (see ADR 0017). One mental model for ETL, notebooks, and (eventually)
 the frontend.
 
-Quick start:
+Quick start (requires the seven main parquets and six lookup parquets
+for the example month to be available remotely):
 
     >>> import ficha_py
-    >>> con = ficha_py.connect_ia(month="2026-04")
+    >>> con = ficha_py.connect_ia(month="2026-07")
     >>> ficha_py.cnpjs(con).filter(ficha_py._.uf == "SP").limit(5).execute()
 """
 
